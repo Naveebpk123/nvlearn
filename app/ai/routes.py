@@ -79,6 +79,8 @@ def ai_response():
         username=username,
         chat_only=is_on_cooldown,
         new_session=(incoming_session_id is None),
+        custom_instructions=current_user.custom_ai_instructions,
+        user=current_user,
     )
     current_app.logger.info(
         "[ai_response] Instructions built for user_id=%s: %s", current_user.id, all_instructions)
@@ -373,7 +375,10 @@ def ai_response():
                     note_content_payload = f"Topic: {ai_reply}"
 
             gemini_result = ask_gemini(
-                action="create_flashcards", question=note_content_payload
+                action="create_flashcards",
+                question=note_content_payload,
+                user=current_user,
+                count=current_user.default_practice_count or 10,
             )
             if is_ai_error(gemini_result):
                 current_app.logger.error(
@@ -435,7 +440,12 @@ def ai_response():
                 else:
                     note_content_payload = f"Topic: {ai_reply}"
 
-            gemini_result = ask_gemini(action="create_quiz", question=note_content_payload)
+            gemini_result = ask_gemini(
+                action="create_quiz",
+                question=note_content_payload,
+                user=current_user,
+                count=current_user.default_practice_count or 10,
+            )
             if is_ai_error(gemini_result):
                 current_app.logger.error(
                     "[ai_response/create_quiz] Gemini quiz generation failed (type=%s): %s",

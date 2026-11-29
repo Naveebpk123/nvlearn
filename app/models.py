@@ -35,6 +35,19 @@ class User(db.Model, UserMixin):
     email: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
     password: Mapped[str] = mapped_column(String(1000), nullable=False)
     name: Mapped[str] = mapped_column(String(250), nullable=False)
+    gemini_api_key_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    cf_account_id_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    cf_api_token_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    ai_provider_order: Mapped[Optional[str]] = mapped_column(
+        String(32), nullable=True, default="gemini_first"
+    )
+    auto_metadata_enabled: Mapped[Optional[bool]] = mapped_column(
+        Boolean, nullable=True, default=True
+    )
+    custom_ai_instructions: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    default_practice_count: Mapped[Optional[int]] = mapped_column(
+        Integer, nullable=True, default=10
+    )
     notes = relationship("Note", backref="author", lazy=True)
 
 

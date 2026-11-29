@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 import time
 
 from .extensions import db, scheduler
-from .models import Diagram, Flashcard, Note, Quiz
+from .models import Diagram, Flashcard, Note, Quiz, User
 from .services.metadata_service import (
     get_meta_data,
     metadata_needs_ai,
@@ -27,11 +27,19 @@ def generate_meta_data(app):
             db.session.commit()
 
             # Process at most 5 pending notes per interval to stay within free-tier quotas
-            pending = [
-                (n.id, n.md_content, n.user_id)
-                for n in notes
-                if metadata_needs_ai(n.meta_data)
-            ][:5]
+            user_cache = {}
+            pending = []
+            for n in notes:
+                if not metadata_needs_ai(n.meta_data):
+                    continue
+                if n.user_id not in user_cache:
+                    user_cache[n.user_id] = db.session.get(User, n.user_id)
+                owner = user_cache[n.user_id]
+                if owner is not None and owner.auto_metadata_enabled is False:
+                    continue
+                pending.append((n.id, n.md_content, n.user_id))
+                if len(pending) >= 5:
+                    break
             if not pending:
                 return
 
@@ -41,8 +49,9 @@ def generate_meta_data(app):
                 if idx > 0:
                     time.sleep(3)
 
+                owner = db.session.get(User, user_id)
                 # AI call runs outside any transaction
-                metadata = get_meta_data(content, user_id=user_id)
+                metadata = get_meta_data(content, user_id=user_id, user=owner)
                 if metadata == "error":
                     app.logger.warning(
                         "Metadata generation returned 'error' for note_id=%s. Skipping.",

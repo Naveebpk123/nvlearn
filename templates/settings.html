@@ -108,9 +108,152 @@
 
             <section id="tab-ai" class="settings-panel hidden" role="tabpanel">
                 <h2>AI &amp; API Key</h2>
-                <div class="settings-placeholder-card">
-                    <h3>Coming Soon</h3>
-                    <p>Configure your personal Gemini API key and AI preferences here in a future update.</p>
+
+                <!-- Section A: Google Gemini API Key -->
+                <div class="settings-subcard">
+                    <div class="settings-subcard-header">
+                        <h3>Google Gemini API Key</h3>
+                        <span id="geminiKeyBadge" class="status-badge {{ 'active-key' if has_gemini_key else '' }}">
+                            {{ 'Personal Gemini key active' if has_gemini_key else 'Using default server key' }}
+                        </span>
+                    </div>
+
+                    <div class="form-control">
+                        <label for="geminiApiKeyInput">API Key</label>
+                        <div class="password-wrapper">
+                            <input
+                                type="password"
+                                id="geminiApiKeyInput"
+                                class="form-input"
+                                placeholder="{{ gemini_key_mask if has_gemini_key else 'AIzaSy...' }}"
+                                autocomplete="off"
+                            >
+                            <button type="button" class="password-toggle-btn" aria-label="Show password">
+                                <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                                    <circle cx="12" cy="12" r="3"/>
+                                </svg>
+                                <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+                                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
+                                    <line x1="1" y1="1" x2="23" y2="23"/>
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="settings-subcard-actions">
+                        <button type="button" id="saveGeminiKeyBtn" class="button">Save Key</button>
+                        <button type="button" id="testGeminiKeyBtn" class="button cancel">Test Connection</button>
+                        <button type="button" id="removeGeminiKeyBtn" class="button danger {{ '' if has_gemini_key else 'hidden' }}">Remove</button>
+                    </div>
+                </div>
+
+                <!-- Section B: Cloudflare Workers AI -->
+                <div class="settings-subcard">
+                    <div class="settings-subcard-header">
+                        <h3>Cloudflare Workers AI</h3>
+                        <span id="cfKeyBadge" class="status-badge {{ 'active-key' if has_cf_credentials else '' }}">
+                            {{ 'Personal Cloudflare credentials active' if has_cf_credentials else 'Not configured' }}
+                        </span>
+                    </div>
+
+                    <div class="form-control">
+                        <label for="cfAccountIdInput">Account ID</label>
+                        <input
+                            type="text"
+                            id="cfAccountIdInput"
+                            class="form-input"
+                            placeholder="{{ cf_account_mask if has_cf_credentials else '32-character Cloudflare Account ID' }}"
+                            autocomplete="off"
+                        >
+                    </div>
+
+                    <div class="form-control">
+                        <label for="cfApiTokenInput">API Token</label>
+                        <div class="password-wrapper">
+                            <input
+                                type="password"
+                                id="cfApiTokenInput"
+                                class="form-input"
+                                placeholder="{{ '••••••••••••' if has_cf_credentials else 'Cloudflare API Token' }}"
+                                autocomplete="off"
+                            >
+                            <button type="button" class="password-toggle-btn" aria-label="Show password">
+                                <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                                    <circle cx="12" cy="12" r="3"/>
+                                </svg>
+                                <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+                                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
+                                    <line x1="1" y1="1" x2="23" y2="23"/>
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="settings-subcard-actions">
+                        <button type="button" id="saveCfKeyBtn" class="button">Save Credentials</button>
+                        <button type="button" id="testCfKeyBtn" class="button cancel">Test Connection</button>
+                        <button type="button" id="removeCfKeyBtn" class="button danger {{ '' if has_cf_credentials else 'hidden' }}">Remove</button>
+                    </div>
+                </div>
+
+                <!-- Section C: AI Routing & Study Preferences -->
+                <div class="settings-subcard">
+                    <div class="settings-subcard-header">
+                        <h3>AI Routing &amp; Study Preferences</h3>
+                    </div>
+
+                    <div class="form-control">
+                        <label for="aiProviderOrder">Provider Fallback Order</label>
+                        <select id="aiProviderOrder" class="form-input">
+                            <option value="gemini_first" {{ 'selected' if ai_provider_order == 'gemini_first' else '' }}>Gemini first → Cloudflare fallback</option>
+                            <option value="cloudflare_first" {{ 'selected' if ai_provider_order == 'cloudflare_first' else '' }}>Cloudflare first → Gemini fallback</option>
+                            <option value="gemini_only" {{ 'selected' if ai_provider_order == 'gemini_only' else '' }}>Gemini only</option>
+                        </select>
+                    </div>
+
+                    <div class="settings-toggle-row">
+                        <div class="settings-toggle-text">
+                            <label for="autoMetadataToggle">Background Note Title &amp; Tag Generation</label>
+                            <span class="settings-hint">Automatically generate tags and summaries for saved notes in the background.</span>
+                        </div>
+                        <label class="toggle-switch" aria-label="Background Note Title and Tag Generation">
+                            <input type="checkbox" id="autoMetadataToggle" {{ 'checked' if auto_metadata_enabled else '' }}>
+                            <span class="toggle-slider"></span>
+                        </label>
+                    </div>
+
+                    <div class="form-control">
+                        <label>Default Practice Generation Count</label>
+                        <div class="segmented-control" id="practiceCountControl">
+                            {% for count_opt in [5, 10, 15] %}
+                            <button
+                                type="button"
+                                class="segmented-btn {{ 'active' if default_practice_count == count_opt else '' }}"
+                                data-count="{{ count_opt }}"
+                            >{{ count_opt }}</button>
+                            {% endfor %}
+                        </div>
+                    </div>
+
+                    <div class="form-control">
+                        <div class="instructions-label-row">
+                            <label for="customAiInstructions">Custom Study Instructions</label>
+                            <span id="customInstructionsCount" class="settings-hint">{{ custom_ai_instructions|length }}/500</span>
+                        </div>
+                        <textarea
+                            id="customAiInstructions"
+                            class="form-input"
+                            maxlength="500"
+                            rows="3"
+                            placeholder="e.g., Explain concepts with concise bullet points and include real-world analogies."
+                        >{{ custom_ai_instructions }}</textarea>
+                    </div>
+
+                    <div class="panel-actions">
+                        <button type="button" id="saveAiPrefsBtn" class="button">Save Preferences</button>
+                    </div>
                 </div>
             </section>
 
