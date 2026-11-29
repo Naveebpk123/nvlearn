@@ -1614,6 +1614,7 @@ chatInput?.addEventListener('input', function () {
  * know about history, trimming, or context windows.
  */
 chatInput?.addEventListener('keydown', async function (e) {
+    if (chatInput.disabled) return;
     if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         const inputText = chatInput.value.trim();

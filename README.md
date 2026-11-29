@@ -20,7 +20,16 @@ In short: NVLearn helps a learner move from passive note storage to active revis
 
 ## Main Features
 
-- User registration and login with password hashing, six-digit email verification (2FA), password visibility toggle on auth forms, and `/logout` session sign-out.
+- **Self-Configuring Two-Mode Authentication & Setup**:
+  - First-run `/setup` wizard and global `before_request` guard that directs unconfigured instances to initial setup.
+  - **Single-User Local Mode**: zero-password automatic sign-in (`local@nvlearn.local`) for private desktop/local use with no login prompt.
+  - **Multi-User Mode**: account registration and login with password hashing, toggleable 6-digit Gmail OTP verification (`require_email_confirmation`), password visibility toggles, `/logout` session sign-out, and admin **Instance & Account Mode** controls in Settings.
+- **Strict BYOK & Role-Based AI Configuration**:
+  - Zero server-side default AI keys; users configure personal credentials in **Settings → AI & API Key** (`/settings#ai`), encrypted at rest with Fernet (`SECRET_KEY`).
+  - Independent provider selection (**Google Gemini** or **Cloudflare Workers AI**, with no cross-provider fallback) across two roles:
+    - **Note & Study Engine**: powers note generation, NVLearn AI chat responses, quizzes, flashcards, OCR diagram extraction, and background note metadata.
+    - **Intent Router**: powers query intent classification and action routing in NVLearn AI.
+  - Dynamic Gemini model discovery via `client.models.list()` (6-hour per-key cache, task-aware tier/version sorting) and thread-safe per-key rate-limit blacklisting (`PerDay` / `limit: 0` blacklisted until midnight PT; `PerMinute` cooled down for 65s).
 - Personal note CRUD workflow:
   - create notes
   - edit notes
@@ -71,12 +80,13 @@ In short: NVLearn helps a learner move from passive note storage to active revis
 - SQLite (WAL mode + 30s `busy_timeout`)
 - APScheduler
 - python-dotenv
+- `cryptography` (Fernet encryption for saved API keys and SMTP credentials)
 - **TipTap v3** (`static/js/tiptap-bundle.js` with `@tiptap/markdown`, `@tiptap/extension-table`, `@tiptap/extension-code-block-lowlight`, `@tiptap/extension-mathematics`, and local **KaTeX** assets)
 - **Marked.js** & **DOMPurify** (math-protected Markdown rendering in chat)
 - **MathJax v3** (LaTeX rendering in chat and flashcards)
 - **Draw.io** (`embed.diagrams.net` Embed API) & Mermaid diagram syntax
-- **Cloudflare Workers AI** (`@cf/meta/llama-3.3-70b-instruct-fp8-fast` with structured JSON schema output, `max_tokens: 4096`) for intent routing
-- **Google Gemini API** (two-tier model fallback chain across Gemini 4, 3.8, 3.6, 3 Flash, 2.5 Flash, and Flash-Lite models for content generation, formatting, OCR, and vision localization)
+- **Cloudflare Workers AI** (BYOK role-based provider option: `@cf/meta/llama-3.3-70b-instruct-fp8-fast` with structured JSON schema output for the **Intent Router**, and `@cf/zai-org/glm-4.7-flash` / `@cf/openai/gpt-oss-20b` for the **Note & Study Engine**)
+- **Google Gemini API** (BYOK role-based provider option for the **Note & Study Engine** and/or **Intent Router** with dynamic `client.models.list()` discovery, task-aware tier sorting, per-key quota blacklisting, and Gemini Vision OCR/region localization)
 - ChromaDB
 - GitHub Actions CI (`pytest`)
 - Gmail SMTP or another compatible SMTP email account
@@ -96,8 +106,8 @@ app/__init__.py  (create_app)
     ├── initializes db, migrate, login_manager (app/extensions.py)
     ├── registers blueprints
     │     ├── main/      auth/      notes/      uploads/
-    │     └── diagrams/  ai/        chat/       practice/
-    ├── runs db.create_all()
+    │     └── diagrams/  ai/        chat/       practice/   settings/
+    ├── enforces first-run /setup & single-user auth guard
     └── starts APScheduler (app/jobs.py)
                 │
                 ▼
@@ -121,10 +131,10 @@ app/__init__.py  (create_app)
 study-project/
 +-- run.py                 # Application entrypoint — create_app() + app.run()
 +-- app/
-|   +-- __init__.py        # create_app() factory, SQLite WAL pragmas, user_loader, logging
+|   +-- __init__.py        # create_app() factory, SQLite WAL pragmas, before_request setup/auth guard, system_config context processor, user_loader
 |   +-- config.py          # Config class (SECRET_KEY, DB URI, TTLs, MAX_CONTEXT_TOKENS, DEFAULT_TAGS)
 |   +-- extensions.py      # db, migrate, login_manager, scheduler instances
-|   +-- models.py          # Note, User, Flashcard, Quiz, QuizAttempt, Diagram, ChatSession, ChatMessage
+|   +-- models.py          # Note, User (with role-based encrypted AI columns & is_admin), SystemConfig, Flashcard, Quiz, QuizAttempt, Diagram, ChatSession, ChatMessage
 |   +-- jobs.py            # Background scheduler jobs (metadata, cleanup, rollback)
 |   +-- services/
 |   |   +-- auth_service.py        # 2FA session helpers
@@ -133,14 +143,17 @@ study-project/
 |   |   +-- metadata_service.py    # AI metadata generation + normalization
 |   |   +-- note_service.py        # vector search, chunking, token trimming, batch summaries
 |   +-- main/              # Home, About, 404 handler
-|   +-- auth/              # Register, login, logout (2FA)
+|   +-- auth/              # First-run /setup, SMTP test, register, login, logout
 |   +-- notes/             # CRUD, bin, search, mermaid conversion
 |   +-- uploads/           # PDF/DOCX/multi-photo camera ingestion
 |   +-- diagrams/          # save, restore, image serving
-|   +-- ai/                # chat + multi-action AI orchestrator
+|   +-- ai/                # chat + multi-action AI orchestrator + missing-key warning state
 |   +-- chat/              # persistent chat session list, get, rename, delete
 |   +-- practice/          # flashcards, quizzes, analytics
-+-- ai_service.py          # Cloudflare Workers AI router + Gemini callers
+|   +-- settings/          # Profile, instance auth controls, role-based BYOK AI settings, Fernet crypto helpers
+|       +-- crypto.py      # SHA-256 + Fernet encrypt_secret / decrypt_secret
+|       +-- routes.py      # Settings UI + profile, role AI key, and instance auth endpoints
++-- ai_service.py          # Strict BYOK role-based Gemini/Cloudflare routing + dynamic Gemini model discovery & cooldown blacklisting
 +-- utils.py               # Pure helpers (math-protected md_to_html, 2FA codes, greetings)
 +-- forms.py               # Flask-WTF forms for notes, auth, and verification
 +-- prompts.py             # AI system prompts for chat, notes, flashcards, quizzes, metadata
@@ -165,7 +178,7 @@ study-project/
 
 Install Python 3.10 or newer. Python 3.11+ is recommended.
 
-You also need API keys for the AI features and an email account that can send verification emails.
+Only Python and a `SECRET_KEY` in `.env` are required to boot NVLearn. Personal AI API keys (Google Gemini and/or Cloudflare Workers AI) and optional Gmail SMTP credentials are configured directly in the browser via `/setup` and **Settings** (`/settings#ai`).
 
 ## Installation Guide
 
@@ -226,9 +239,24 @@ Copy `.env.example` to `.env`:
 copy .env.example .env
 ```
 
-Then edit `.env` and replace the placeholder values.
+Generate a persistent `SECRET_KEY` and set it in `.env`:
 
-### 6. Install with a Provided Database
+```powershell
+python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Add `SECRET_KEY=<generated_hex>` to `.env` (this signs Flask sessions and derives the Fernet encryption key for saved API keys and SMTP passwords).
+
+### 6. Initialize the SQLite Database
+
+With `.env` in place, build `instance/notes.db` from the squashed initial migration:
+
+```powershell
+$env:FLASK_APP = "app:create_app"
+flask db upgrade
+```
+
+### 7. Install with a Provided Database
 
 If you received a pre-made `notes.db` file, use it to start with its existing accounts, notes, diagrams, flashcards, and quizzes. Database files are intentionally excluded from Git, so obtain the file through the project owner or another approved private channel; it is not part of a normal clone.
 
@@ -245,111 +273,61 @@ Do not overwrite an existing `instance/notes.db` unless you intend to replace al
 Copy-Item ".\instance\notes.db" ".\instance\notes.backup.db"
 ```
 
-The SQLite database does not include the local ChromaDB vector index. After copying the database and configuring `.env`, rebuild the index:
+The SQLite database does not include the local ChromaDB vector index. After copying the database and setting `SECRET_KEY` in `.env` (matching the key used to encrypt any stored credentials in that database), rebuild the vector index:
 
 ```powershell
 python sync.py
 ```
 
-The script indexes every active (non-binned) note and reports the sync result. It may take time for large note libraries and uses the configured embedding service, so run it only when the index is missing or stale — for example after copying `notes.db`, deleting `instance/chroma_db/`, or changing the embedding model. If notes fail to sync, check the terminal logs and run the command again after resolving the reported issue.
+The script indexes every active (non-binned) note and reports the sync result. It may take time for large note libraries, so run it only when the index is missing or stale — for example after copying `notes.db` or deleting `instance/chroma_db/`. If notes fail to sync, check the terminal logs and run the command again after resolving the reported issue.
 
 ## Environment Variables and API Keys
 
-The app loads `.env` in `app/config.py` using `python-dotenv`, and `ai_service.py` / `email_service.py` read those environment variables.
+NVLearn runs strictly in **Bring-Your-Own-Key (BYOK)** mode — there are no server-side default AI API keys. The app loads `.env` in `app/config.py` using `python-dotenv`.
 
-### Required Variables
+### Environment Variables (`.env`)
 
-```env
-APP_PASSWORD=your_gmail_app_password
-EMAIL=example@email.com
-CLOUDFLARE_API_TOKEN=your_cloudflare_api_token
-CLOUDFLARE_ACCOUNT_ID=your_cloudflare_account_id
-GEMINI_API_KEY=your_gemini_api_key
-```
+- **`SECRET_KEY` (Required)**: Signs Flask session cookies and derives the SHA-256 Fernet encryption key used by `app/settings/crypto.py` to encrypt saved AI API keys and SMTP passwords in `instance/notes.db`.
 
-### `EMAIL`
+  > **Warning:** Do not rotate or delete `SECRET_KEY` after saving API keys or SMTP credentials in the database, or existing encrypted values will no longer decrypt and will need to be re-entered in Settings.
 
-The email address used to send verification codes during registration and login.
+- **`EMAIL` and `APP_PASSWORD` (Optional Fallbacks)**: Only used if Gmail SMTP credentials are not configured through the browser via `/setup` or **Settings → Profile → Instance & Account Mode**. If using Gmail, generate a 16-character Google App Password (with 2FA enabled) rather than your main Google password. `email_service.py` connects to `smtp.gmail.com` on port `587` (`STARTTLS`).
 
-Example:
+### Configuring AI API Keys in Settings (`/settings#ai`)
 
-```env
-EMAIL=myaccount@gmail.com
-```
+AI credentials are configured per user in **Settings → AI & API Key** (`/settings#ai`) and stored encrypted in `notes.db`. When visiting `/ai-chat` with either role unconfigured, NVLearn displays a warning banner indicating which role still needs credentials.
 
-### `APP_PASSWORD`
+Each user configures two independent AI roles (with **no cross-provider fallback** between them):
 
-The password used by the app to log in to the SMTP email account.
+1. **Note & Study Engine** — Powers note generation, NVLearn AI chat responses, quizzes, flashcards, OCR diagram extraction, and background note title & tag generation (`app/jobs.py`).
+2. **Intent Router** — Powers query intent classification and multi-action routing (`ask_intent_router`) in NVLearn AI.
 
-If you use Gmail, do not use your normal Google password. Use a Gmail App Password:
+Each role card has its own **Provider Dropdown** (**Google Gemini** or **Cloudflare Workers AI**), masked credential inputs, **Test Connection**, and **Remove** actions.
 
-1. Enable two-factor authentication on the Google account.
-2. Open your Google Account security settings.
-3. Create an App Password.
-4. Put that generated password in `.env`.
+#### Obtaining a Google Gemini API Key
 
-Example:
+1. Open [Google AI Studio](https://aistudio.google.com/) and create an API key.
+2. Paste it into the **Note & Study Engine** and/or **Intent Router** card with **Google Gemini** selected, then click **Save** and **Test Connection**.
+3. Note: **OCR diagram extraction** (`detect_regions` for scanned PDFs and camera photos) requires **Google Gemini** selected in **Note & Study Engine**; if Cloudflare is selected for `Note & Study Engine`, image/OCR extraction will prompt you to switch to Gemini.
 
-```env
-APP_PASSWORD=abcd efgh ijkl mnop
-```
+**Dynamic Gemini Model Discovery & Rate-Limit Blacklisting:**
 
-The current SMTP settings in `email_service.py` are:
+Instead of hardcoded model lists, `ai_service.py` calls `client.models.list()` per API key (cached for 6 hours per key fingerprint) and filters for text-capable `gemini-*` models supporting `generateContent`. Models are sorted dynamically by task tier and version (`prefer_lite=True` prioritizes Lite models for `Intent Router`, `metadata`, `batch_summary`, and `summarize`; `prefer_lite=False` prioritizes Flash/Pro models for heavy note, quiz, flashcard, and vision tasks). When a model returns a `429` rate limit, `ai_service.py` records a thread-safe per-key cooldown:
+- `PerDay` / `limit: 0` quota errors blacklist that `(key, model)` pair until the next midnight Pacific Time (`00:00 PT`).
+- `PerMinute` / transient `429` errors apply a `65`-second cooldown and immediately move to the next available model.
 
-```python
-SMTP_SERVER = "smtp.gmail.com"
-SMTP_PORT = 587
-```
+#### Obtaining Cloudflare Workers AI Credentials
 
-If you use another email provider, update those SMTP values in `email_service.py`.
-
-### `CLOUDFLARE_API_TOKEN`
-
-This token authenticates NVLearn's AI intent router with Cloudflare Workers AI. The router uses the Workers AI REST API and the `@cf/meta/llama-3.3-70b-instruct-fp8-fast` model with structured JSON schema output (`max_tokens: 4096`) to decide whether a request should be handled as chat, note creation, note retrieval, note editing, flashcard generation, quiz generation, or chat session titling (`rename_chat`). Gemini then generates the requested study content.
-
-To create the token:
-
-1. Sign in to the [Cloudflare dashboard](https://dash.cloudflare.com/).
-2. Open **AI** → **Workers AI**, then choose **Use REST API**.
-3. Select **Create a Workers AI API Token**, review the prefilled scope, create the token, and copy it immediately.
-4. Paste it into `.env` as `CLOUDFLARE_API_TOKEN`.
-
-If you create a custom token instead of using Cloudflare's Workers AI token flow, scope it to the account used by NVLearn and grant both **Workers AI - Read** and **Workers AI - Edit**. Do not use a broad Global API Key or add unrelated permissions. Store the token only in `.env`; it cannot be recovered from Cloudflare after leaving the creation screen. Cloudflare's current REST API guidance documents these permissions and the dashboard flow. [Cloudflare Workers AI REST API guide](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)
-
-Example:
-
-```env
-CLOUDFLARE_API_TOKEN=your_cloudflare_api_token
-```
-
-### `CLOUDFLARE_ACCOUNT_ID`
-
-This is the Cloudflare account identifier used to build the Workers AI API URL. From **AI** → **Workers AI** → **Use REST API**, copy the displayed **Account ID** and add it to `.env`.
-
-Example:
-
-```env
-CLOUDFLARE_ACCOUNT_ID=your_cloudflare_account_id
-```
-
-### `GEMINI_API_KEY`
-
-Used by `ask_gemini()` in `ai_service.py` for content generation, formatting, and vision tasks. `ask_gemini()` uses a **two-tier model fallback chain** to maximize quality while preserving daily quotas:
-
-- **Full-capability chain (`all_models`)** — used for note creation, note actions, flashcards, quizzes, note editing, formatting, and vision region localization (`detect_regions`):
-  `gemini-4-hydrogen` → `gemini-3.8-flash` → `gemini-3.6-flash` → `gemini-3-flash-preview` → `gemini-2.5-flash` → `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite`
-- **Lightweight chain (`lite_models`)** — used for high-frequency utility and background tasks (`metadata`, `batch_summary`, `summarize`) to preserve full-model daily quotas:
-  `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite`
-
-If a model hits a rate limit (`429`) or transient error, `ask_gemini()` automatically steps down to the next model in the list—pooling free-tier RPM/TPM/RPD limits before falling back to chat-only mode or Tesseract OCR.
+1. Sign in to the [Cloudflare dashboard](https://dash.cloudflare.com/), open **AI → Workers AI → Use REST API**, and copy your **Account ID**.
+2. Select **Create a Workers AI API Token** (or create a custom token scoped to your account with **Workers AI - Read** and **Workers AI - Edit** permissions; [Cloudflare Workers AI REST API guide](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)).
+3. Select **Cloudflare Workers AI** in the **Intent Router** (`@cf/meta/llama-3.3-70b-instruct-fp8-fast` with structured JSON schema output) and/or **Note & Study Engine** (`@cf/zai-org/glm-4.7-flash` with `@cf/openai/gpt-oss-20b` fallback), paste your Account ID and API Token, and click **Save** + **Test Connection**.
 
 ## Important Secret Notes
 
 - Never commit `.env` to Git.
-- `.env.example` is safe to commit because it contains placeholders.
-- API keys can cost money depending on provider usage.
-- If an API key is missing or invalid, AI features may fail even if the Flask app starts.
-- Email verification depends on `EMAIL` and `APP_PASSWORD`; registration and login verification may fail if SMTP is not configured correctly.
+- `.env.example` is safe to commit because it contains only placeholders.
+- Keep your `SECRET_KEY` safe and unchanged once personal API keys or SMTP credentials are saved in `notes.db`.
+- API keys can incur usage costs depending on your Gemini or Cloudflare plan.
 
 ## Running the App
 
@@ -401,7 +379,7 @@ On every SQLite connection, `app/__init__.py` enables Write-Ahead Logging (`PRAG
 
 ### Managing Schema Changes with Flask-Migrate
 
-This repository already includes Flask-Migrate, an Alembic migration environment in `migrations/`, and existing migration revisions. Use migrations whenever a model changes so existing local or deployed databases can be upgraded without being recreated.
+This repository uses Flask-Migrate (Alembic) in `migrations/`, and `migrations/versions/` is squashed into a clean initial schema migration. Alembic solely manages table creation and schema evolution (`create_app()` does not call `db.create_all()`).
 
 Run all commands from the project folder with the virtual environment activated. Set `FLASK_APP` once per terminal session so you can omit `--app` from every command:
 
@@ -409,14 +387,14 @@ Run all commands from the project folder with the virtual environment activated.
 $env:FLASK_APP = "app:create_app"
 ```
 
-For an existing database created before the diagram-restoration columns were added, first back up `instance/notes.db`, then run:
+On a brand-new install (with no `instance/notes.db` yet) as well as when pulling new migrations on an existing database, run:
 
 ```powershell
 flask db current
 flask db upgrade
 ```
 
-`db current` shows the revision applied to the configured database. `db upgrade` applies every pending revision. Run it after pulling changes that add a migration and before starting the app in an environment that already has a database.
+`db upgrade` builds `instance/notes.db` cleanly from scratch on fresh installs or applies any pending revisions to an existing database. Back up `instance/notes.db` before upgrading an existing database with important data.
 
 If you prefer not to set `FLASK_APP`, prefix each command with `--app` instead:
 
@@ -424,16 +402,6 @@ If you prefer not to set `FLASK_APP`, prefix each command with `--app` instead:
 flask --app app:create_app db current
 flask --app app:create_app db upgrade
 ```
-
-For a brand-new local database, the application startup hook creates the current tables with `db.create_all()`. Because the included migration history begins with an alteration to an existing `diagrams` table rather than a full initial-schema migration, mark that already-current fresh database as up to date instead of running `db upgrade`:
-
-```powershell
-flask db stamp head
-```
-
-Use `db stamp head` only after confirming that the database was created from the current models and already has the expected schema. It records the revision without executing migrations.
-
-The same rule applies to a provided database that was created from this current project version and already contains the `diagrams.original_diagram_data` and `diagrams.dirty_since` columns: use `db stamp head` if it has not yet been stamped. If the database is from an earlier project version, use `db upgrade` after backing it up instead.
 
 After changing a SQLAlchemy model in `app/models.py`, generate a revision and inspect it before applying it:
 
@@ -447,8 +415,6 @@ The generated file is placed in `migrations/versions/`. Check the generated `upg
 ```powershell
 flask db downgrade
 ```
-
-`db.create_all()` remains useful for bootstrapping an empty local database, but it does not alter existing tables. Migrations are the mechanism for evolving an existing schema. Back up `instance/notes.db` before applying schema changes to important data.
 
 ## OCR and Imported Diagrams
 
@@ -499,13 +465,16 @@ As a safety net, a background job checks dirty diagrams every 30 minutes. If a d
 
 ## How to Use NVLearn
 
-### 1. Register
+### 1. Complete First-Run Setup (`/setup`)
 
-Go to `/register`, create an account, and enter the verification code sent to your email.
+On your first visit, NVLearn redirects automatically to `/setup`:
 
-### 2. Log In
+- **Single-User Local Mode** (toggle off): enter an optional display name and click **Start Using NVLearn** for instant zero-password auto-login.
+- **Multi-User Mode** (toggle on): create the initial admin account and choose whether to require 6-digit Gmail OTP confirmation (with optional **Test SMTP** verification). You can switch modes later under **Settings → Profile → Instance & Account Mode**.
 
-Go to `/login`, enter your credentials, and complete email verification.
+### 2. Configure AI Keys (`/settings#ai`)
+
+Open **Settings → AI & API Key** (`/settings#ai`) to configure your **Note & Study Engine** and **Intent Router** providers (**Google Gemini** or **Cloudflare Workers AI**), test each connection, and set your study preferences (background metadata toggle, default practice count, and custom AI instructions).
 
 ### 3. Create Notes
 
@@ -588,9 +557,17 @@ All routes and their URL paths are unchanged from previous versions. Blueprints 
 | `/diagram_data/<diagram_id>` | JSON endpoint for raw diagram data URI |
 | `/restore_diagrams` | Roll back dirty diagram snapshots |
 | `/cleanup_draft_diagrams` | Delete unsaved draft diagrams |
-| `/register` | Register account and verify email |
-| `/login` | Login and verify email |
+| `/setup` | First-run single-user vs. multi-user instance setup wizard |
+| `/setup/test-smtp` | Verify Gmail SMTP credentials (`POST` JSON) |
+| `/register` | Register account (with optional 6-digit OTP verification) |
+| `/login` | Login (with optional 6-digit OTP verification) |
 | `/logout` | Logout |
+| `/settings/` | Settings page (**Profile**, **AI & API Key**, **Breaks**) |
+| `/settings/save-ai-role` | Save provider & encrypted key for `note` or `router` role (`POST` JSON) |
+| `/settings/test-ai-role` | Verify provider credentials for `note` or `router` role (`POST` JSON) |
+| `/settings/remove-ai-role` | Clear saved credentials for `note` or `router` role (`POST` JSON) |
+| `/settings/save-ai-preferences` | Save auto-metadata, custom instructions, and practice count (`POST` JSON) |
+| `/settings/update-instance-auth` | Admin endpoint to switch account mode & SMTP settings (`POST` JSON) |
 | `/search/<query>` | JSON search endpoint |
 | `/search-results/<query>` | Search results page |
 | `/ai-chat` | AI assistant page |
@@ -656,23 +633,19 @@ By default, vector results are filtered with a cosine-distance threshold in `vec
 
 Check:
 
-- `EMAIL` is set correctly.
-- `APP_PASSWORD` is set correctly.
-- Gmail App Passwords are enabled.
-- The SMTP server and port in `email_service.py` match your email provider.
-- Your email provider has not blocked SMTP sign-in.
+- Your Gmail address and App Password in `/setup` or **Settings → Profile → Instance & Account Mode** (click **Test SMTP** to verify).
+- Fallback `EMAIL` / `APP_PASSWORD` values in `.env` if SMTP was not configured through the UI.
+- Gmail App Passwords are enabled (with 2FA active on the Google account).
+- The SMTP server and port in `email_service.py` (`smtp.gmail.com:587`) match your email provider and sign-in is not blocked.
 
 ### AI chat responds with errors
 
 Check:
 
-- `CLOUDFLARE_API_TOKEN` is present, valid, and has **Workers AI - Read** and **Workers AI - Edit** permissions for the intended account.
-- `CLOUDFLARE_ACCOUNT_ID` matches the account that owns the Workers AI token.
-- `GEMINI_API_KEY` is present and valid.
-- Your Cloudflare Workers AI and Gemini accounts have available quota or billing access.
-- The Workers AI model and Gemini model names in `ai_service.py` are available for your accounts.
-
-If Cloudflare returns an authentication or authorization error, create a new scoped Workers AI token, confirm the two Workers AI permissions, update `.env`, and restart the Flask app. If the response is a rate-limit error, wait a few minutes before retrying.
+- Open **Settings → AI & API Key** (`/settings#ai`) and verify both **Note & Study Engine** and **Intent Router** show configured credentials (click **Test Connection** on each card).
+- If using **Cloudflare Workers AI**, confirm your Account ID is accurate and the API Token has **Workers AI - Read** and **Workers AI - Edit** permissions.
+- If using **Google Gemini**, confirm the API key is valid and has quota; note that OCR diagram extraction (`detect_regions`) requires **Google Gemini** selected in **Note & Study Engine**.
+- If a model hits a `429` rate limit (`PerMinute` or `PerDay`), `ai_service.py` automatically blacklists the throttled `(key, model)` pair and routes to another discovered Gemini model, or returns a rate-limit notice if all models for that key are exhausted.
 
 ### Practice Hub does not show a quiz
 
@@ -769,11 +742,11 @@ That helps reduce caching, but the browser may still cache files. Try a hard ref
 ### Where code lives
 
 - **`run.py`** — entrypoint (dev server + factory call)
-- **`app/__init__.py`** — `create_app()` factory, SQLite WAL/`busy_timeout` pragmas, blueprint registration, scheduler startup, user loader
+- **`app/__init__.py`** — `create_app()` factory, SQLite WAL/`busy_timeout` pragmas, blueprint registration, `before_request` first-run `/setup` & single-user auth guard, `system_config` context processor, scheduler startup, user loader
 - **`app/config.py`** — all constants and app config (`SECRET_KEY`, DB URI, verification TTL, cooldown, `MAX_CONTEXT_TOKENS`, `DEFAULT_TAGS`)
 - **`app/extensions.py`** — `db`, `migrate`, `login_manager`, `scheduler` instances
-- **`app/models.py`** — every SQLAlchemy model (`Note`, `User`, `Flashcard`, `Quiz`, `QuizAttempt`, `Diagram`, `ChatSession`, `ChatMessage`)
-- **`app/jobs.py`** — four background scheduler jobs
+- **`app/models.py`** — every SQLAlchemy model (`Note`, `User`, `SystemConfig`, `Flashcard`, `Quiz`, `QuizAttempt`, `Diagram`, `ChatSession`, `ChatMessage`)
+- **`app/jobs.py`** — four background scheduler jobs (respecting `auto_metadata_enabled` and configured `note` role keys)
 - **`app/services/`** — business logic reused by routes and jobs:
   - `auth_service.py` — 2FA session helpers
   - `diagram_service.py` — diagram linking, multimodal preparation
@@ -782,15 +755,16 @@ That helps reduce caching, but the browser may still cache files. Try a hard ref
   - `note_service.py` — vector search, chunking, token trimming, batch summaries, AI note formatting
 - **`app/<blueprint>/`** — routes grouped by feature:
   - `main/` — home, about, 404
-  - `auth/` — register, login, logout
+  - `auth/` — `/setup`, `/setup/test-smtp`, register, login, logout
   - `notes/` — CRUD, bin, search, Mermaid
   - `uploads/` — PDF/DOCX/multi-photo camera ingestion
   - `diagrams/` — save, restore, image serving
   - `ai/` — chat + multi-action orchestrator
   - `chat/` — persistent chat session list, get, rename, delete
   - `practice/` — flashcards, quizzes, analytics
-- **`ai_service.py`** — Cloudflare Workers AI router + Gemini callers
-- **`email_service.py`** — SMTP verification email helpers
+  - `settings/` — Profile, instance auth controls, role-based BYOK AI settings (`routes.py`), and Fernet encryption (`crypto.py`)
+- **`ai_service.py`** — strict BYOK role-based Gemini/Cloudflare routing + dynamic Gemini `client.models.list()` discovery & per-key quota cooldowns
+- **`email_service.py`** — dynamic SMTP credential resolution (`SystemConfig` with `.env` fallback), SMTP tester, and verification email helpers
 - **`utils.py`** — pure helpers (math-protected `md_to_html`, 2FA codes, greetings)
 - **`prompts.py`** — AI prompt templates
 - **`vector_store.py`** — ChromaDB client and sync
@@ -846,7 +820,7 @@ def my_endpoint():
 
 ### Writing tests
 
-The test suite lives in `tests/` and uses an in-memory SQLite database (`sqlite:///:memory:`) with `WTF_CSRF_ENABLED = False`, so tests never touch `instance/notes.db` or send real emails. The actual `TestConfig` and shared fixtures (`app`, `client`, `db`, `user`, `other_user`, `logged_in_client`) live in `tests/conftest.py`, where `logged_in_client` injects `_user_id` into the session to bypass 2FA email verification. `pytest.ini` sets `pythonpath = .` so root-level modules (`utils`, `ai_service`) are importable from tests.
+The test suite lives in `tests/` and uses an in-memory SQLite database (`sqlite:///:memory:`) with `WTF_CSRF_ENABLED = False`, so tests never touch `instance/notes.db` or send real emails. Because app startup no longer calls `db.create_all()`, `tests/conftest.py` explicitly calls `db.create_all()` (and seeds a default `SystemConfig` row) inside the `app` fixture. The actual `TestConfig` and shared fixtures (`app`, `client`, `db`, `user`, `other_user`, `logged_in_client`) live in `tests/conftest.py`, where `logged_in_client` injects `_user_id` into the session to bypass 2FA email verification. `pytest.ini` sets `pythonpath = .` so root-level modules (`utils`, `ai_service`) are importable from tests.
 
 ```python
 # tests/conftest.py

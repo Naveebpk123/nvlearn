@@ -21,7 +21,7 @@
     <h1 class="welcome-msg">{{ welcome_message }}</h1>
 
     <div class="user-input-box" id="userInputContainer">
-        <textarea id="user-input" placeholder="Ask anything..."></textarea>
+        <textarea id="user-input" placeholder="{{ 'Ask anything...' if has_ai_key else 'Configure your AI API keys in Settings to start chatting...' }}" {{ 'disabled' if not has_ai_key else '' }}></textarea>
     </div>
 
     <div class="chat-loading hidden" id="chatLoading" role="status" aria-live="polite" aria-label="Working">

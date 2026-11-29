@@ -197,6 +197,8 @@ def test_ai_chat_shows_warning_banner_when_no_api_key(logged_in_client):
     assert b"Note &amp; Study Engine" in resp.data
     assert b"Intent Router" in resp.data
     assert b"/settings/#ai" in resp.data
+    assert b'id="user-input"' in resp.data
+    assert b"disabled" in resp.data
 
 
 def test_ai_chat_hides_warning_banner_when_user_has_gemini_key(
