@@ -35,12 +35,18 @@ class User(db.Model, UserMixin):
     email: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
     password: Mapped[str] = mapped_column(String(1000), nullable=False)
     name: Mapped[str] = mapped_column(String(250), nullable=False)
-    gemini_api_key_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    cf_account_id_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    cf_api_token_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    ai_provider_order: Mapped[Optional[str]] = mapped_column(
-        String(32), nullable=True, default="gemini_first"
+    note_ai_provider: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="gemini", server_default="gemini"
     )
+    note_gemini_key_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    note_cf_account_id_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    note_cf_api_token_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    router_ai_provider: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="gemini", server_default="gemini"
+    )
+    router_gemini_key_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    router_cf_account_id_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    router_cf_api_token_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     auto_metadata_enabled: Mapped[Optional[bool]] = mapped_column(
         Boolean, nullable=True, default=True
     )

@@ -1,20 +1,19 @@
 """
-AI integrations — Gemini for content generation, Cloudflare Workers AI
-for intent routing.
+AI integrations — strict Bring-Your-Own-Key (BYOK) routing across Google
+Gemini and Cloudflare Workers AI for the Note & Study Engine and Intent Router.
 
-All validation helpers (is_ai_error, parse_json_object, etc.) live here
-because they're only meaningful in the context of AI responses.
-
-Env vars are read at import time; ensure `dotenv.load_dotenv()` has run
-before this module is imported (app/config.py handles this on app
-bootstrap).
+Supports per-user encrypted API credentials, dynamic Gemini model discovery via
+`client.models.list()`, and thread-safe per-key rate-limit blacklisting.
 """
 
+from datetime import datetime, timedelta
+import hashlib
 import json
 import logging
-import os
 import re
+import threading
 import time
+from zoneinfo import ZoneInfo
 
 import requests
 from flask import has_request_context
@@ -26,10 +25,27 @@ from app.settings.crypto import decrypt_secret
 from prompts import *
 from utils import md_to_html
 
-import dotenv
-dotenv.load_dotenv()
-
 logger = logging.getLogger(__name__)
+
+_DISCOVERY_LOCK = threading.Lock()
+_DISCOVERED_MODELS_CACHE: dict[str, tuple[float, list[str]]] = {}
+_MODEL_COOLDOWNS: dict[tuple[str, str], float] = {}
+_DISCOVERY_TTL_SECONDS = 21600
+_EXCLUDED_MODEL_TAGS = (
+    "tts",
+    "image",
+    "nano-banana",
+    "omni",
+    "live",
+    "transcribe",
+    "embedding",
+    "aqa",
+    "robotics",
+    "computer-use",
+    "deep-research",
+)
+_GEMINI_4_TIERS = ("hydrogen", "neon", "carbon", "argon")
+_FALLBACK_DISCOVERY_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
 
 
 class MissingAPIKeyError(Exception):
@@ -166,27 +182,47 @@ def ask_intent_router(contents, username="", chat_only=False, new_session=False,
         elif role == "assistant":
             messages.append({"role": "assistant", "content": msg_content})
 
-    cf_account_id, cf_api_token = _get_cloudflare_credentials(user)
-    if not (cf_account_id and cf_api_token):
-        client = _get_gemini_client_for_user(user)
+    provider = _get_role_provider(_resolve_user(user), "router")
+    if provider == "gemini":
+        client, key_fp = _get_role_gemini_session(user, "router")
         if client is None:
-            raise MissingAPIKeyError()
-
-        router_prompt = (
-            system_content
-            + "\n\nConversation history:\n"
-            + "\n".join(
-                f"{m['role'].upper()}: {m['content']}" for m in messages[1:]
+            raise MissingAPIKeyError(
+                "Intent Router API key is not configured. Please configure it in Settings → AI & API Key."
             )
+
+        router_contents = [
+            types.Content(
+                role="model" if m["role"] == "assistant" else "user",
+                parts=[types.Part.from_text(text=str(m["content"] or ""))],
+            )
+            for m in messages[1:]
+        ]
+        router_schema = types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "action": types.Schema(
+                    type=types.Type.ARRAY,
+                    items=types.Schema(type=types.Type.STRING),
+                ),
+                "content": types.Schema(
+                    type=types.Type.ARRAY,
+                    items=types.Schema(type=types.Type.STRING),
+                ),
+            },
+            required=["action", "content"],
         )
         last_err = None
-        for model in ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash"]:
+        last_validation_err = None
+        router_models = _get_ordered_gemini_models(client, key_fp, prefer_lite=True)
+        for model in router_models:
             try:
                 res = client.models.generate_content(
                     model=model,
-                    contents=router_prompt,
+                    contents=router_contents,
                     config=types.GenerateContentConfig(
+                        system_instruction=system_content,
                         response_mime_type="application/json",
+                        response_schema=router_schema,
                     ),
                 )
                 response_json = parse_json_object(
@@ -194,25 +230,43 @@ def ask_intent_router(contents, username="", chat_only=False, new_session=False,
                     "NVLearn AI is currently experiencing some errors. Please try again.",
                 )
                 if is_ai_error(response_json):
-                    return response_json
+                    last_validation_err = response_json
+                    logger.warning(
+                        "[ask_intent_router] Gemini router '%s' failed schema/action validation; trying next model.",
+                        model,
+                    )
+                    continue
                 validation_error = validate_router_response(response_json)
                 if validation_error:
-                    return validation_error
+                    last_validation_err = validation_error
+                    logger.warning(
+                        "[ask_intent_router] Gemini router '%s' failed schema/action validation; trying next model.",
+                        model,
+                    )
+                    continue
                 return response_json
             except Exception as e:
                 last_err = e
                 logger.warning("[ask_intent_router] Gemini router '%s' failed: %s", model, e)
                 if is_rate_limit_error(e):
-                    time.sleep(2)
+                    _record_gemini_rate_limit(key_fp, model, e)
                 continue
         if last_err and is_rate_limit_error(last_err):
             return ai_error(
                 "rate_limit",
                 "NVLearn AI is receiving too many requests right now. Please wait a few minutes before trying again.",
             )
+        if last_validation_err:
+            return last_validation_err
         return ai_error(
             "api_error",
             "NVLearn AI is currently experiencing some issues. Please try again shortly.",
+        )
+
+    cf_account_id, cf_api_token = _get_role_cloudflare_credentials(user, "router")
+    if not (cf_account_id and cf_api_token):
+        raise MissingAPIKeyError(
+            "Intent Router API key is not configured. Please configure it in Settings → AI & API Key."
         )
 
     url = (
@@ -353,7 +407,10 @@ def build_ai_instructions(contents, username, metadata=False, chat_only=False, n
         elif action == "create_note":
             instruction = response_json["content"][i]
             gemini_response = ask_gemini(
-                question=f"Create note on:{instruction}", action="create_note"
+                question=f"Create note on:{instruction}",
+                action="create_note",
+                user=user,
+                role="note",
             )
             if is_ai_error(gemini_response):
                 instructions.append(
@@ -428,44 +485,187 @@ def _resolve_user(user=None):
     return None
 
 
-def _get_gemini_client_for_user(user=None):
-    """Return a per-user Gemini client if the user saved a personal key, else None."""
+def _get_role_provider(user=None, role="note"):
+    """Return the selected provider ('gemini' or 'cloudflare') for the given role."""
     resolved = _resolve_user(user)
-    if resolved and getattr(resolved, "gemini_api_key_encrypted", None):
+    if role == "router":
+        provider = getattr(resolved, "router_ai_provider", None) if resolved else None
+    else:
+        provider = getattr(resolved, "note_ai_provider", None) if resolved else None
+    return provider if provider in {"gemini", "cloudflare"} else "gemini"
+
+
+def _get_role_gemini_session(user=None, role="note"):
+    """Return (genai.Client, key_fp) for the given role, or (None, None) if unconfigured."""
+    resolved = _resolve_user(user)
+    attr = "router_gemini_key_encrypted" if role == "router" else "note_gemini_key_encrypted"
+    encrypted = getattr(resolved, attr, None) if resolved else None
+    if encrypted:
         try:
-            personal_key = decrypt_secret(resolved.gemini_api_key_encrypted)
+            personal_key = decrypt_secret(encrypted)
             if personal_key:
-                return genai.Client(api_key=personal_key)
+                key_fp = hashlib.sha256(personal_key.encode("utf-8")).hexdigest()[:16]
+                return genai.Client(api_key=personal_key), key_fp
         except Exception as e:
-            logger.warning("[ai_service] Failed to use personal Gemini key: %s", e)
-    return None
-
-
-def _get_cloudflare_credentials(user=None):
-    """Return (account_id, api_token) strictly from the user's encrypted credentials."""
-    resolved = _resolve_user(user)
-    if (
-        resolved
-        and getattr(resolved, "cf_account_id_encrypted", None)
-        and getattr(resolved, "cf_api_token_encrypted", None)
-    ):
-        try:
-            acct_id = decrypt_secret(resolved.cf_account_id_encrypted)
-            api_tok = decrypt_secret(resolved.cf_api_token_encrypted)
-            if acct_id and api_tok:
-                return acct_id, api_tok
-        except Exception as e:
-            logger.warning("[ai_service] Failed to decrypt user Cloudflare credentials: %s", e)
+            logger.warning("[ai_service] Failed to decrypt %s Gemini key: %s", role, e)
     return None, None
 
 
-def _get_provider_order(user=None):
-    """Return the user's preferred AI provider order."""
+def _seconds_until_midnight_pt() -> float:
+    """Compute seconds remaining until next 00:00 Pacific Time (RPD reset)."""
+    try:
+        tz = ZoneInfo("America/Los_Angeles")
+        now_pt = datetime.now(tz)
+        next_midnight = (now_pt + timedelta(days=1)).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        return max(1.0, (next_midnight - now_pt).total_seconds())
+    except Exception:
+        return 86400.0
+
+
+def _record_gemini_rate_limit(key_fp: str, model_id: str, err: Exception) -> None:
+    """Record a per-key rate-limit cooldown for a Gemini model (daily/zero vs per-minute)."""
+    if not key_fp:
+        return
+    err_str = str(err).lower()
+    if (
+        "perday" in err_str
+        or "requestsperday" in err_str
+        or "limit: 0" in err_str
+        or "limit:0" in err_str
+    ):
+        cooldown_seconds = _seconds_until_midnight_pt()
+        reason = "daily/zero-quota"
+    else:
+        cooldown_seconds = 65.0
+        reason = "per-minute"
+
+    with _DISCOVERY_LOCK:
+        _MODEL_COOLDOWNS[(key_fp, model_id)] = time.time() + cooldown_seconds
+    logger.warning(
+        "[gemini_rate_limit] Blacklisted model '%s' (key=%s) for %.0fs (%s).",
+        model_id,
+        key_fp,
+        cooldown_seconds,
+        reason,
+    )
+
+
+def _discover_gemini_models(client, key_fp: str) -> list[str]:
+    """Discover supported text-capable Gemini models for this API key, cached for 6 hours."""
+    now = time.time()
+    if key_fp:
+        with _DISCOVERY_LOCK:
+            cached = _DISCOVERED_MODELS_CACHE.get(key_fp)
+            if cached and now < cached[0]:
+                return list(cached[1])
+
+    try:
+        discovered: list[str] = []
+        seen: set[str] = set()
+        for m in client.models.list():
+            actions = getattr(m, "supported_actions", None) or []
+            if "generateContent" not in actions:
+                continue
+            name = getattr(m, "name", "") or ""
+            model_id = name.removeprefix("models/")
+            if not model_id.startswith("gemini-"):
+                continue
+            lower_id = model_id.lower()
+            if any(tag in lower_id for tag in _EXCLUDED_MODEL_TAGS):
+                continue
+            if model_id not in seen:
+                seen.add(model_id)
+                discovered.append(model_id)
+
+        if discovered:
+            if key_fp:
+                with _DISCOVERY_LOCK:
+                    _DISCOVERED_MODELS_CACHE[key_fp] = (
+                        time.time() + _DISCOVERY_TTL_SECONDS,
+                        discovered,
+                    )
+            return list(discovered)
+    except Exception as e:
+        logger.warning("[_discover_gemini_models] Model discovery failed: %s", e)
+
+    return list(_FALLBACK_DISCOVERY_MODELS)
+
+
+def _get_ordered_gemini_models(client, key_fp: str, prefer_lite: bool = False) -> list[str]:
+    """Return discovered Gemini models sorted by tier/version, skipping cooled-down models."""
+    models = _discover_gemini_models(client, key_fp)
+
+    def sort_key(model_id: str):
+        lower_id = model_id.lower()
+        ver_match = re.search(r"gemini-(\d+(?:\.\d+)?)", lower_id)
+        version = float(ver_match.group(1)) if ver_match else 0.0
+        is_preview = 1 if ("preview" in lower_id or "exp" in lower_id) else 0
+        if prefer_lite:
+            if "lite" in lower_id:
+                tier_rank = 0
+            elif "flash" in lower_id:
+                tier_rank = 1
+            else:
+                tier_rank = 2
+        else:
+            if any(tag in lower_id for tag in _GEMINI_4_TIERS) or (
+                "flash" in lower_id and "lite" not in lower_id
+            ):
+                tier_rank = 0
+            elif "pro" in lower_id:
+                tier_rank = 1
+            elif "lite" in lower_id:
+                tier_rank = 2
+            else:
+                tier_rank = 3
+        return (tier_rank, -version, is_preview, model_id)
+
+    sorted_models = sorted(models, key=sort_key)
+    if not key_fp:
+        return sorted_models
+
+    now = time.time()
+    with _DISCOVERY_LOCK:
+        available = [
+            m for m in sorted_models
+            if now >= _MODEL_COOLDOWNS.get((key_fp, m), 0.0)
+        ]
+    return available if available else sorted_models
+
+
+def _get_role_cloudflare_credentials(user=None, role="note"):
+    """Return (account_id, api_token) for the given role, or (None, None)."""
     resolved = _resolve_user(user)
-    order = getattr(resolved, "ai_provider_order", None) if resolved else None
-    if order in {"gemini_first", "cloudflare_first", "gemini_only"}:
-        return order
-    return "gemini_first"
+    if not resolved:
+        return None, None
+    acct_attr = "router_cf_account_id_encrypted" if role == "router" else "note_cf_account_id_encrypted"
+    tok_attr = "router_cf_api_token_encrypted" if role == "router" else "note_cf_api_token_encrypted"
+    acct_enc = getattr(resolved, acct_attr, None)
+    tok_enc = getattr(resolved, tok_attr, None)
+    if acct_enc and tok_enc:
+        try:
+            acct_id = decrypt_secret(acct_enc)
+            api_tok = decrypt_secret(tok_enc)
+            if acct_id and api_tok:
+                return acct_id, api_tok
+        except Exception as e:
+            logger.warning("[ai_service] Failed to decrypt %s Cloudflare credentials: %s", role, e)
+    return None, None
+
+
+def user_has_role_configured(user, role="note") -> bool:
+    """Return True if the user has valid encrypted credentials for the role's selected provider."""
+    if not user:
+        return False
+    provider = _get_role_provider(user, role)
+    if provider == "cloudflare":
+        acct_attr = "router_cf_account_id_encrypted" if role == "router" else "note_cf_account_id_encrypted"
+        tok_attr = "router_cf_api_token_encrypted" if role == "router" else "note_cf_api_token_encrypted"
+        return bool(getattr(user, acct_attr, None) and getattr(user, tok_attr, None))
+    key_attr = "router_gemini_key_encrypted" if role == "router" else "note_gemini_key_encrypted"
+    return bool(getattr(user, key_attr, None))
 
 
 def _ask_cloudflare(prompt_or_messages, account_id, api_token, system_instruction=None):
@@ -573,51 +773,60 @@ def _run_cloudflare_for_action(question, action, account_id, api_token, count=No
 
 # ── Gemini caller ────────────────────────────────────────────────────
 
-def ask_gemini(question, action, user=None, count=None):
-    """Call Gemini (with per-user credentials and Cloudflare fallback routing) for the given action."""
+def ask_gemini(question, action, user=None, count=None, role="note"):
+    """Call the user's configured provider for the assigned role ('note' or 'router')."""
     resolved_user = _resolve_user(user)
     effective_count = count
     if effective_count is None and action in {"create_flashcards", "create_quiz"} and resolved_user:
         effective_count = getattr(resolved_user, "default_practice_count", None) or 10
 
-    provider_order = _get_provider_order(resolved_user)
-    client = _get_gemini_client_for_user(resolved_user)
-    cf_account_id, cf_api_token = _get_cloudflare_credentials(resolved_user)
-    can_use_cf = bool(cf_account_id and cf_api_token and action != "detect_regions")
+    provider = _get_role_provider(resolved_user, role)
 
-    if action == "detect_regions" and client is None:
+    if action == "detect_regions" and provider == "cloudflare":
         raise MissingAPIKeyError(
-            "Gemini API key is required for image/OCR extraction. Please configure it in Settings."
+            "OCR diagram extraction requires Google Gemini selected in Note & Study Engine settings."
         )
-    if provider_order == "gemini_only" and client is None:
-        raise MissingAPIKeyError()
-    if provider_order in {"gemini_first", "cloudflare_first"} and client is None and not can_use_cf:
-        raise MissingAPIKeyError()
 
-    if provider_order == "cloudflare_first" and can_use_cf:
+    if provider == "cloudflare":
+        cf_account_id, cf_api_token = _get_role_cloudflare_credentials(resolved_user, role)
+        if not (cf_account_id and cf_api_token):
+            msg = (
+                "Intent Router API key is not configured. Please configure it in Settings → AI & API Key."
+                if role == "router"
+                else "Note & Study Engine API key is not configured. Please configure it in Settings → AI & API Key."
+            )
+            raise MissingAPIKeyError(msg)
         cf_result = _run_cloudflare_for_action(
             question, action, cf_account_id, cf_api_token, count=effective_count
         )
         if cf_result is not None:
             return cf_result
+        return {
+            "error": True,
+            "type": "api_error",
+            "msg": (
+                f"An error occurred while processing your "
+                f"{action.replace('_', ' ')} request. Please try again later."
+            ),
+        }
 
-    lite_models = [
-        "gemini-3.5-flash-lite",
-        "gemini-3.1-flash-lite",
-    ]
-
-    all_models = [
-        "gemini-4-hydrogen",
-        "gemini-3.8-flash",
-        "gemini-3.6-flash",
-        "gemini-3-flash-preview",
-        "gemini-2.5-flash",
-        "gemini-3.5-flash-lite",
-        "gemini-3.1-flash-lite",
-    ]
+    client, key_fp = _get_role_gemini_session(resolved_user, role)
+    if client is None:
+        if action == "detect_regions":
+            raise MissingAPIKeyError(
+                "Gemini API key is required for image/OCR extraction. Please configure it in Settings."
+            )
+        msg = (
+            "Intent Router API key is not configured. Please configure it in Settings → AI & API Key."
+            if role == "router"
+            else "Note & Study Engine API key is not configured. Please configure it in Settings → AI & API Key."
+        )
+        raise MissingAPIKeyError(msg)
 
     lite_only_actions = {"batch_summary", "metadata", "summarize"}
-    models_to_try = lite_models if action in lite_only_actions else all_models
+    models_to_try = _get_ordered_gemini_models(
+        client, key_fp, prefer_lite=(action in lite_only_actions)
+    )
 
     def build_contents(prompt_prefix, payload):
         """Format a text or multimodal [text, *images] payload into a Gemini contents list."""
@@ -762,15 +971,8 @@ def ask_gemini(question, action, user=None, count=None):
                 model, action, e,
             )
             if is_rate_limit_error(e):
-                time.sleep(2)
+                _record_gemini_rate_limit(key_fp, model, e)
             continue
-
-    if provider_order != "gemini_only" and can_use_cf:
-        cf_result = _run_cloudflare_for_action(
-            question, action, cf_account_id, cf_api_token, count=effective_count
-        )
-        if cf_result is not None:
-            return cf_result
 
     if last_error and is_rate_limit_error(last_error):
         return {

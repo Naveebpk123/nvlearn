@@ -100,10 +100,14 @@ def test_ask_gemini_raises_missing_api_key_without_user_keys(app):
     import ai_service
 
     user = SimpleNamespace(
-        gemini_api_key_encrypted=None,
-        cf_account_id_encrypted=None,
-        cf_api_token_encrypted=None,
-        ai_provider_order="gemini_first",
+        note_ai_provider="gemini",
+        note_gemini_key_encrypted=None,
+        note_cf_account_id_encrypted=None,
+        note_cf_api_token_encrypted=None,
+        router_ai_provider="gemini",
+        router_gemini_key_encrypted=None,
+        router_cf_account_id_encrypted=None,
+        router_cf_api_token_encrypted=None,
         default_practice_count=10,
     )
     with app.app_context():
@@ -119,15 +123,19 @@ def test_ask_gemini_detect_regions_requires_gemini_key(app):
 
     with app.app_context():
         user_cf_only = SimpleNamespace(
-            gemini_api_key_encrypted=None,
-            cf_account_id_encrypted=encrypt_secret("acct1234"),
-            cf_api_token_encrypted=encrypt_secret("tok1234"),
-            ai_provider_order="cloudflare_first",
+            note_ai_provider="cloudflare",
+            note_gemini_key_encrypted=None,
+            note_cf_account_id_encrypted=encrypt_secret("acct1234"),
+            note_cf_api_token_encrypted=encrypt_secret("tok1234"),
+            router_ai_provider="cloudflare",
+            router_gemini_key_encrypted=None,
+            router_cf_account_id_encrypted=None,
+            router_cf_api_token_encrypted=None,
             default_practice_count=10,
         )
         with pytest.raises(ai_service.MissingAPIKeyError) as exc_info:
             ai_service.ask_gemini(["img"], "detect_regions", user=user_cf_only)
-        assert "OCR" in str(exc_info.value)
+        assert "Google Gemini" in str(exc_info.value)
 
 
 def test_generate_meta_data_skips_notes_without_user_keys(app, db, user, monkeypatch):

@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import time
 
-from ai_service import MissingAPIKeyError
+from ai_service import MissingAPIKeyError, user_has_role_configured
 from .extensions import db, scheduler
 from .models import Diagram, Flashcard, Note, Quiz, User
 from .services.metadata_service import (
@@ -40,11 +40,7 @@ def generate_meta_data(app):
                     continue
                 if owner.auto_metadata_enabled is False:
                     continue
-                has_key = bool(
-                    owner.gemini_api_key_encrypted
-                    or (owner.cf_account_id_encrypted and owner.cf_api_token_encrypted)
-                )
-                if not has_key:
+                if not user_has_role_configured(owner, "note"):
                     continue
                 pending.append((n.id, n.md_content, n.user_id))
                 if len(pending) >= 5:
@@ -59,10 +55,7 @@ def generate_meta_data(app):
                     time.sleep(3)
 
                 owner = db.session.get(User, user_id)
-                if not owner or not (
-                    owner.gemini_api_key_encrypted
-                    or (owner.cf_account_id_encrypted and owner.cf_api_token_encrypted)
-                ):
+                if not owner or not user_has_role_configured(owner, "note"):
                     continue
                 # AI call runs outside any transaction
                 try:

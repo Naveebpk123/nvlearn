@@ -11,7 +11,7 @@
             </svg>
         </div>
         <div class="ai-key-warning-body">
-            <strong>No AI API key configured.</strong>
+            <strong>No AI API key configured{% if missing_roles %} for {{ missing_roles | join(' & ') }}{% endif %}.</strong>
             <span>NVLearn uses your own Google Gemini or Cloudflare Workers AI key for chat, flashcards, quizzes, and OCR extraction.</span>
         </div>
         <a href="{{ url_for('settings.settings') }}#ai" class="ai-key-warning-link">Add API Key in Settings &rarr;</a>

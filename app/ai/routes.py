@@ -25,6 +25,7 @@ from ai_service import (
     ask_gemini,
     build_ai_instructions,
     is_ai_error,
+    user_has_role_configured,
 )
 from utils import( 
     get_welcome_message,
@@ -37,15 +38,19 @@ from vector_store import upsert_note_vector
 def ai_chat():
     """Render the AI chat interface with a personalized welcome message."""
     welcome_message = get_welcome_message(current_user.name)
-    has_gemini_key = bool(current_user.gemini_api_key_encrypted)
-    has_cf_credentials = bool(
-        current_user.cf_account_id_encrypted and current_user.cf_api_token_encrypted
-    )
-    has_ai_key = has_gemini_key or has_cf_credentials
+    note_configured = user_has_role_configured(current_user, "note")
+    router_configured = user_has_role_configured(current_user, "router")
+    has_ai_key = note_configured and router_configured
+    missing_roles = []
+    if not note_configured:
+        missing_roles.append("Note & Study Engine")
+    if not router_configured:
+        missing_roles.append("Intent Router")
     return render_template(
         "ai-chat.html",
         welcome_message=welcome_message,
         has_ai_key=has_ai_key,
+        missing_roles=missing_roles,
     )
 
 

@@ -2062,204 +2062,155 @@ document.addEventListener('DOMContentLoaded', () => {
     const tabAi = document.getElementById('tab-ai');
     if (!tabAi) return;
 
-    // Gemini key elements
-    const geminiInput = document.getElementById('geminiApiKeyInput');
-    const geminiBadge = document.getElementById('geminiKeyBadge');
-    const saveGeminiBtn = document.getElementById('saveGeminiKeyBtn');
-    const testGeminiBtn = document.getElementById('testGeminiKeyBtn');
-    const removeGeminiBtn = document.getElementById('removeGeminiKeyBtn');
+    function wireRoleCard(role) {
+        const prefix = role === 'router' ? 'router' : 'note';
+        const capPrefix = role === 'router' ? 'Router' : 'Note';
 
-    // Cloudflare elements
-    const cfAccountInput = document.getElementById('cfAccountIdInput');
-    const cfTokenInput = document.getElementById('cfApiTokenInput');
-    const cfBadge = document.getElementById('cfKeyBadge');
-    const saveCfBtn = document.getElementById('saveCfKeyBtn');
-    const testCfBtn = document.getElementById('testCfKeyBtn');
-    const removeCfBtn = document.getElementById('removeCfKeyBtn');
+        const providerSelect = document.getElementById(`${prefix}ProviderSelect`);
+        const geminiFields = document.getElementById(`${prefix}GeminiFields`);
+        const cloudflareFields = document.getElementById(`${prefix}CloudflareFields`);
+        const geminiInput = document.getElementById(`${prefix}GeminiKeyInput`);
+        const cfAccountInput = document.getElementById(`${prefix}CfAccountIdInput`);
+        const cfTokenInput = document.getElementById(`${prefix}CfApiTokenInput`);
+        const statusBadge = document.getElementById(`${prefix}StatusBadge`);
+        const saveBtn = document.getElementById(`save${capPrefix}AiBtn`);
+        const testBtn = document.getElementById(`test${capPrefix}AiBtn`);
+        const removeBtn = document.getElementById(`remove${capPrefix}AiBtn`);
+
+        if (!providerSelect) return;
+
+        function syncProviderFields() {
+            const isCloudflare = providerSelect.value === 'cloudflare';
+            geminiFields?.classList.toggle('hidden', isCloudflare);
+            cloudflareFields?.classList.toggle('hidden', !isCloudflare);
+        }
+
+        providerSelect.addEventListener('change', syncProviderFields);
+        syncProviderFields();
+
+        saveBtn?.addEventListener('click', async () => {
+            const provider = providerSelect.value;
+            try {
+                const res = await fetch('/settings/save-ai-role', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        role,
+                        provider,
+                        gemini_api_key: (geminiInput?.value || '').trim(),
+                        cf_account_id: (cfAccountInput?.value || '').trim(),
+                        cf_api_token: (cfTokenInput?.value || '').trim(),
+                    }),
+                });
+                const data = await res.json();
+                if (!res.ok || data.status !== 'success') {
+                    flash(data.message || 'Could not save AI settings.', 'error');
+                    return;
+                }
+                if (provider === 'gemini' && geminiInput) {
+                    geminiInput.value = '';
+                    if (data.mask) geminiInput.placeholder = data.mask;
+                } else if (provider === 'cloudflare') {
+                    if (cfAccountInput) {
+                        cfAccountInput.value = '';
+                        if (data.mask) cfAccountInput.placeholder = data.mask;
+                    }
+                    if (cfTokenInput) {
+                        cfTokenInput.value = '';
+                        cfTokenInput.placeholder = '••••••••••••';
+                    }
+                }
+                if (statusBadge) {
+                    statusBadge.textContent = provider === 'cloudflare' ? 'Cloudflare configured' : 'Gemini configured';
+                    statusBadge.classList.add('active-key');
+                }
+                removeBtn?.classList.remove('hidden');
+                flash(data.message || 'AI settings saved.', 'success');
+            } catch (err) {
+                console.error(`[settings/ai] save ${role} error:`, err);
+                flash('Could not save AI settings.', 'error');
+            }
+        });
+
+        testBtn?.addEventListener('click', async () => {
+            const originalText = testBtn.textContent;
+            testBtn.disabled = true;
+            testBtn.textContent = 'Testing...';
+            try {
+                const res = await fetch('/settings/test-ai-role', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        role,
+                        provider: providerSelect.value,
+                        gemini_api_key: (geminiInput?.value || '').trim(),
+                        cf_account_id: (cfAccountInput?.value || '').trim(),
+                        cf_api_token: (cfTokenInput?.value || '').trim(),
+                    }),
+                });
+                const data = await res.json();
+                if (!res.ok || data.status !== 'success') {
+                    flash(data.message || 'Verification failed.', 'error');
+                } else {
+                    flash(data.message || 'Verified successfully.', 'success');
+                }
+            } catch (err) {
+                console.error(`[settings/ai] test ${role} error:`, err);
+                flash('Verification failed.', 'error');
+            } finally {
+                testBtn.disabled = false;
+                testBtn.textContent = originalText;
+            }
+        });
+
+        removeBtn?.addEventListener('click', async () => {
+            try {
+                const res = await fetch('/settings/remove-ai-role', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ role }),
+                });
+                const data = await res.json();
+                if (!res.ok || data.status !== 'success') {
+                    flash(data.message || 'Could not remove AI credentials.', 'error');
+                    return;
+                }
+                if (geminiInput) {
+                    geminiInput.value = '';
+                    geminiInput.placeholder = 'AIzaSy...';
+                }
+                if (cfAccountInput) {
+                    cfAccountInput.value = '';
+                    cfAccountInput.placeholder = '32-character Cloudflare Account ID';
+                }
+                if (cfTokenInput) {
+                    cfTokenInput.value = '';
+                    cfTokenInput.placeholder = 'Cloudflare API Token';
+                }
+                if (statusBadge) {
+                    statusBadge.textContent = 'Not configured';
+                    statusBadge.classList.remove('active-key');
+                }
+                removeBtn.classList.add('hidden');
+                flash(data.message || 'AI credentials removed.', 'success');
+            } catch (err) {
+                console.error(`[settings/ai] remove ${role} error:`, err);
+                flash('Could not remove AI credentials.', 'error');
+            }
+        });
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        wireRoleCard('note');
+        wireRoleCard('router');
+    });
 
     // Preferences elements
-    const providerOrderSelect = document.getElementById('aiProviderOrder');
     const autoMetadataToggle = document.getElementById('autoMetadataToggle');
     const practiceCountControl = document.getElementById('practiceCountControl');
     const customInstructions = document.getElementById('customAiInstructions');
     const customInstructionsCount = document.getElementById('customInstructionsCount');
     const saveAiPrefsBtn = document.getElementById('saveAiPrefsBtn');
-
-    saveGeminiBtn?.addEventListener('click', async () => {
-        const apiKey = (geminiInput?.value || '').trim();
-        if (!apiKey) {
-            flash('Please enter a Gemini API key.', 'error');
-            return;
-        }
-        try {
-            const res = await fetch('/settings/save-gemini-key', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ api_key: apiKey }),
-            });
-            const data = await res.json();
-            if (!res.ok || data.status !== 'success') {
-                flash(data.message || 'Could not save Gemini API key.', 'error');
-                return;
-            }
-            if (geminiInput) {
-                geminiInput.value = '';
-                geminiInput.placeholder = data.mask || 'AIza••••';
-            }
-            if (geminiBadge) {
-                geminiBadge.textContent = 'Personal Gemini key active';
-                geminiBadge.classList.add('active-key');
-            }
-            removeGeminiBtn?.classList.remove('hidden');
-            flash(data.message || 'Gemini API key saved.', 'success');
-        } catch (err) {
-            console.error('[settings/ai] save Gemini error:', err);
-            flash('Could not save Gemini API key.', 'error');
-        }
-    });
-
-    testGeminiBtn?.addEventListener('click', async () => {
-        const originalText = testGeminiBtn.textContent;
-        testGeminiBtn.disabled = true;
-        testGeminiBtn.textContent = 'Testing...';
-        try {
-            const res = await fetch('/settings/test-gemini-key', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ api_key: (geminiInput?.value || '').trim() }),
-            });
-            const data = await res.json();
-            if (!res.ok || data.status !== 'success') {
-                flash(data.message || 'Gemini verification failed.', 'error');
-            } else {
-                flash(data.message || 'Gemini key verified successfully.', 'success');
-            }
-        } catch (err) {
-            console.error('[settings/ai] test Gemini error:', err);
-            flash('Gemini verification failed.', 'error');
-        } finally {
-            testGeminiBtn.disabled = false;
-            testGeminiBtn.textContent = originalText;
-        }
-    });
-
-    removeGeminiBtn?.addEventListener('click', async () => {
-        try {
-            const res = await fetch('/settings/remove-gemini-key', { method: 'POST' });
-            const data = await res.json();
-            if (!res.ok || data.status !== 'success') {
-                flash(data.message || 'Could not remove Gemini API key.', 'error');
-                return;
-            }
-            if (geminiInput) {
-                geminiInput.value = '';
-                geminiInput.placeholder = 'AIzaSy...';
-            }
-            if (geminiBadge) {
-                geminiBadge.textContent = 'Not configured';
-                geminiBadge.classList.remove('active-key');
-            }
-            removeGeminiBtn.classList.add('hidden');
-            flash(data.message || 'Personal Gemini API key removed.', 'success');
-        } catch (err) {
-            console.error('[settings/ai] remove Gemini error:', err);
-            flash('Could not remove Gemini API key.', 'error');
-        }
-    });
-
-    saveCfBtn?.addEventListener('click', async () => {
-        const accountId = (cfAccountInput?.value || '').trim();
-        const apiToken = (cfTokenInput?.value || '').trim();
-        if (!accountId || !apiToken) {
-            flash('Both Account ID and API Token are required.', 'error');
-            return;
-        }
-        try {
-            const res = await fetch('/settings/save-cloudflare-key', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ account_id: accountId, api_token: apiToken }),
-            });
-            const data = await res.json();
-            if (!res.ok || data.status !== 'success') {
-                flash(data.message || 'Could not save Cloudflare credentials.', 'error');
-                return;
-            }
-            if (cfAccountInput) {
-                cfAccountInput.value = '';
-                cfAccountInput.placeholder = data.mask || '••••';
-            }
-            if (cfTokenInput) {
-                cfTokenInput.value = '';
-                cfTokenInput.placeholder = '••••••••••••';
-            }
-            if (cfBadge) {
-                cfBadge.textContent = 'Personal Cloudflare credentials active';
-                cfBadge.classList.add('active-key');
-            }
-            removeCfBtn?.classList.remove('hidden');
-            flash(data.message || 'Cloudflare credentials saved.', 'success');
-        } catch (err) {
-            console.error('[settings/ai] save Cloudflare error:', err);
-            flash('Could not save Cloudflare credentials.', 'error');
-        }
-    });
-
-    testCfBtn?.addEventListener('click', async () => {
-        const originalText = testCfBtn.textContent;
-        testCfBtn.disabled = true;
-        testCfBtn.textContent = 'Testing...';
-        try {
-            const res = await fetch('/settings/test-cloudflare-key', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    account_id: (cfAccountInput?.value || '').trim(),
-                    api_token: (cfTokenInput?.value || '').trim(),
-                }),
-            });
-            const data = await res.json();
-            if (!res.ok || data.status !== 'success') {
-                flash(data.message || 'Cloudflare verification failed.', 'error');
-            } else {
-                flash(data.message || 'Cloudflare Workers AI verified successfully.', 'success');
-            }
-        } catch (err) {
-            console.error('[settings/ai] test Cloudflare error:', err);
-            flash('Cloudflare verification failed.', 'error');
-        } finally {
-            testCfBtn.disabled = false;
-            testCfBtn.textContent = originalText;
-        }
-    });
-
-    removeCfBtn?.addEventListener('click', async () => {
-        try {
-            const res = await fetch('/settings/remove-cloudflare-key', { method: 'POST' });
-            const data = await res.json();
-            if (!res.ok || data.status !== 'success') {
-                flash(data.message || 'Could not remove Cloudflare credentials.', 'error');
-                return;
-            }
-            if (cfAccountInput) {
-                cfAccountInput.value = '';
-                cfAccountInput.placeholder = '32-character Cloudflare Account ID';
-            }
-            if (cfTokenInput) {
-                cfTokenInput.value = '';
-                cfTokenInput.placeholder = 'Cloudflare API Token';
-            }
-            if (cfBadge) {
-                cfBadge.textContent = 'Not configured';
-                cfBadge.classList.remove('active-key');
-            }
-            removeCfBtn.classList.add('hidden');
-            flash(data.message || 'Cloudflare credentials removed.', 'success');
-        } catch (err) {
-            console.error('[settings/ai] remove Cloudflare error:', err);
-            flash('Could not remove Cloudflare credentials.', 'error');
-        }
-    });
 
     practiceCountControl?.querySelectorAll('.segmented-btn').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -2282,7 +2233,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    ai_provider_order: providerOrderSelect?.value || 'gemini_first',
                     auto_metadata_enabled: Boolean(autoMetadataToggle?.checked),
                     custom_ai_instructions: customInstructions?.value || '',
                     default_practice_count: practiceCount,

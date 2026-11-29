@@ -193,7 +193,9 @@ def test_ai_response_handles_gemini_error(logged_in_client, db, user, monkeypatc
 def test_ai_chat_shows_warning_banner_when_no_api_key(logged_in_client):
     resp = logged_in_client.get("/ai-chat")
     assert resp.status_code == 200
-    assert b"No AI API key configured." in resp.data
+    assert b"No AI API key configured" in resp.data
+    assert b"Note &amp; Study Engine" in resp.data
+    assert b"Intent Router" in resp.data
     assert b"/settings/#ai" in resp.data
 
 
@@ -202,12 +204,15 @@ def test_ai_chat_hides_warning_banner_when_user_has_gemini_key(
 ):
     from app.settings.crypto import encrypt_secret
 
-    user.gemini_api_key_encrypted = encrypt_secret("AIza-fake-key-1234")
+    user.note_ai_provider = "gemini"
+    user.note_gemini_key_encrypted = encrypt_secret("AIza-fake-key-1234")
+    user.router_ai_provider = "gemini"
+    user.router_gemini_key_encrypted = encrypt_secret("AIza-fake-router-1234")
     db.session.commit()
 
     resp = logged_in_client.get("/ai-chat")
     assert resp.status_code == 200
-    assert b"No AI API key configured." not in resp.data
+    assert b"No AI API key configured" not in resp.data
 
 
 def test_ai_response_returns_400_json_when_missing_api_key(logged_in_client):
