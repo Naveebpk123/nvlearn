@@ -21,6 +21,7 @@ from ..services.note_service import (
     trim_messages_to_budget,
 )
 from ai_service import (
+    MissingAPIKeyError,
     ask_gemini,
     build_ai_instructions,
     is_ai_error,
@@ -36,7 +37,16 @@ from vector_store import upsert_note_vector
 def ai_chat():
     """Render the AI chat interface with a personalized welcome message."""
     welcome_message = get_welcome_message(current_user.name)
-    return render_template("ai-chat.html", welcome_message=welcome_message)
+    has_gemini_key = bool(current_user.gemini_api_key_encrypted)
+    has_cf_credentials = bool(
+        current_user.cf_account_id_encrypted and current_user.cf_api_token_encrypted
+    )
+    has_ai_key = has_gemini_key or has_cf_credentials
+    return render_template(
+        "ai-chat.html",
+        welcome_message=welcome_message,
+        has_ai_key=has_ai_key,
+    )
 
 
 @bp.route("/ai-response", methods=["POST"])
@@ -74,14 +84,33 @@ def ai_response():
         cooldown_until and datetime.now(timezone.utc).timestamp() < cooldown_until
     )
 
-    all_instructions = build_ai_instructions(
-        contents=message,
-        username=username,
-        chat_only=is_on_cooldown,
-        new_session=(incoming_session_id is None),
-        custom_instructions=current_user.custom_ai_instructions,
-        user=current_user,
-    )
+    try:
+        all_instructions = build_ai_instructions(
+            contents=message,
+            username=username,
+            chat_only=is_on_cooldown,
+            new_session=(incoming_session_id is None),
+            custom_instructions=current_user.custom_ai_instructions,
+            user=current_user,
+        )
+    except MissingAPIKeyError as e:
+        return jsonify(
+            {"status": "error", "message": str(e), "redirect": "/settings#ai"}
+        ), 400
+
+    try:
+        return _execute_ai_instructions(
+            all_instructions=all_instructions,
+            incoming_session_id=incoming_session_id,
+            message=message,
+        )
+    except MissingAPIKeyError as e:
+        return jsonify(
+            {"status": "error", "message": str(e), "redirect": "/settings#ai"}
+        ), 400
+
+
+def _execute_ai_instructions(all_instructions, incoming_session_id, message):
     current_app.logger.info(
         "[ai_response] Instructions built for user_id=%s: %s", current_user.id, all_instructions)
     all_results = []
@@ -581,7 +610,13 @@ def ai_response():
         })
 
     # ── Final summary path ────────────────────────────────────────
-    final_summary = ask_gemini(question=final_result, action="summarize")
+    try:
+        final_summary = ask_gemini(question=final_result, action="summarize", user=current_user)
+    except MissingAPIKeyError:
+        if errors > 0:
+            final_summary = chat or all_errors[0]
+        else:
+            raise
     if is_ai_error(final_summary):
         current_app.logger.error(
             "[ai_response] Gemini summarize failed (type=%s): %s",

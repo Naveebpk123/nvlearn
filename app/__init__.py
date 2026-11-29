@@ -79,9 +79,6 @@ def create_app(config_class=Config):
     app.register_blueprint(chat_bp)
     app.register_blueprint(settings_bp)
 
-    with app.app_context():
-        db.create_all()
-
     @app.context_processor
     def inject_system_config():
         from .models import SystemConfig

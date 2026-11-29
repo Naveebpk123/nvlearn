@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import time
 
+from ai_service import MissingAPIKeyError
 from .extensions import db, scheduler
 from .models import Diagram, Flashcard, Note, Quiz, User
 from .services.metadata_service import (
@@ -35,7 +36,15 @@ def generate_meta_data(app):
                 if n.user_id not in user_cache:
                     user_cache[n.user_id] = db.session.get(User, n.user_id)
                 owner = user_cache[n.user_id]
-                if owner is not None and owner.auto_metadata_enabled is False:
+                if owner is None:
+                    continue
+                if owner.auto_metadata_enabled is False:
+                    continue
+                has_key = bool(
+                    owner.gemini_api_key_encrypted
+                    or (owner.cf_account_id_encrypted and owner.cf_api_token_encrypted)
+                )
+                if not has_key:
                     continue
                 pending.append((n.id, n.md_content, n.user_id))
                 if len(pending) >= 5:
@@ -50,8 +59,16 @@ def generate_meta_data(app):
                     time.sleep(3)
 
                 owner = db.session.get(User, user_id)
+                if not owner or not (
+                    owner.gemini_api_key_encrypted
+                    or (owner.cf_account_id_encrypted and owner.cf_api_token_encrypted)
+                ):
+                    continue
                 # AI call runs outside any transaction
-                metadata = get_meta_data(content, user_id=user_id, user=owner)
+                try:
+                    metadata = get_meta_data(content, user_id=user_id, user=owner)
+                except MissingAPIKeyError:
+                    continue
                 if metadata == "error":
                     app.logger.warning(
                         "Metadata generation returned 'error' for note_id=%s. Skipping.",

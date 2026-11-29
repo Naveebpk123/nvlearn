@@ -1654,9 +1654,11 @@ chatInput?.addEventListener('keydown', async function (e) {
                 signal: controller.signal
             });
             clearTimeout(timeoutId);
-            if (!response.ok) throw new Error(`AI request failed with status ${response.status}`);
-
-            const aiResponse = await response.json();
+            const aiResponse = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                flash(aiResponse.message || `AI request failed with status ${response.status}`, 'error');
+                return;
+            }
 
             if (aiResponse.session_id !== undefined && aiResponse.session_id !== null) {
                 currentSessionId = aiResponse.session_id;
@@ -2154,7 +2156,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 geminiInput.placeholder = 'AIzaSy...';
             }
             if (geminiBadge) {
-                geminiBadge.textContent = 'Using default server key';
+                geminiBadge.textContent = 'Not configured';
                 geminiBadge.classList.remove('active-key');
             }
             removeGeminiBtn.classList.add('hidden');

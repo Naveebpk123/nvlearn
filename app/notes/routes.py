@@ -7,6 +7,7 @@ from flask_login import current_user, login_required
 from sqlalchemy.exc import SQLAlchemyError
 
 from . import bp
+from ai_service import MissingAPIKeyError
 from ..config import Config
 from ..extensions import db
 from ..models import Diagram, Note
@@ -73,7 +74,14 @@ def add_note():
     if form.validate_on_submit():
         try:
             content = form.content.data
-            metadata = get_meta_data(content, user_id=current_user.id)
+            try:
+                metadata = get_meta_data(content, user_id=current_user.id)
+            except MissingAPIKeyError as e:
+                if request.is_json:
+                    return jsonify(
+                        {"status": "error", "message": str(e), "redirect": "/settings#ai"}
+                    ), 400
+                metadata = {"tags": [], "summary": ""}
             note = Note(
                 title=form.title.data,
                 md_content=content,
@@ -133,7 +141,14 @@ def edit_note(note_id):
     if form.validate_on_submit():
         try:
             if form.content.data != note.md_content:
-                metadata = get_meta_data(form.content.data, user_id=current_user.id)
+                try:
+                    metadata = get_meta_data(form.content.data, user_id=current_user.id)
+                except MissingAPIKeyError as e:
+                    if request.is_json:
+                        return jsonify(
+                            {"status": "error", "message": str(e), "redirect": "/settings#ai"}
+                        ), 400
+                    metadata = {"tags": [], "summary": ""}
                 note.meta_data = normalize_metadata(metadata, note.id)
             note.md_content = form.content.data
             note.html_content = request.form.get("html_content")

@@ -92,3 +92,66 @@ def test_build_ai_instructions_handles_rename_chat(monkeypatch):
     assert "rename_chat" in actions
     rename_instruction = next(i for i in instructions if i["action"] == "rename_chat")
     assert rename_instruction["content"] == "Hello Chat"
+
+
+def test_ask_gemini_raises_missing_api_key_without_user_keys(app):
+    import pytest
+    from types import SimpleNamespace
+    import ai_service
+
+    user = SimpleNamespace(
+        gemini_api_key_encrypted=None,
+        cf_account_id_encrypted=None,
+        cf_api_token_encrypted=None,
+        ai_provider_order="gemini_first",
+        default_practice_count=10,
+    )
+    with app.app_context():
+        with pytest.raises(ai_service.MissingAPIKeyError):
+            ai_service.ask_gemini("hello", "summarize", user=user)
+
+
+def test_ask_gemini_detect_regions_requires_gemini_key(app):
+    import pytest
+    from types import SimpleNamespace
+    import ai_service
+    from app.settings.crypto import encrypt_secret
+
+    with app.app_context():
+        user_cf_only = SimpleNamespace(
+            gemini_api_key_encrypted=None,
+            cf_account_id_encrypted=encrypt_secret("acct1234"),
+            cf_api_token_encrypted=encrypt_secret("tok1234"),
+            ai_provider_order="cloudflare_first",
+            default_practice_count=10,
+        )
+        with pytest.raises(ai_service.MissingAPIKeyError) as exc_info:
+            ai_service.ask_gemini(["img"], "detect_regions", user=user_cf_only)
+        assert "OCR" in str(exc_info.value)
+
+
+def test_generate_meta_data_skips_notes_without_user_keys(app, db, user, monkeypatch):
+    from app.models import Note
+    from app.jobs import generate_meta_data
+
+    note = Note(
+        title="Test Note",
+        md_content="Some content",
+        html_content="<p>Some content</p>",
+        in_bin=False,
+        user_id=user.id,
+        meta_data={"tags": ["error"], "is_invalid": True},
+    )
+    db.session.add(note)
+    db.session.commit()
+
+    called = False
+
+    def fake_get_meta(*args, **kwargs):
+        nonlocal called
+        called = True
+        return {}
+
+    monkeypatch.setattr("app.jobs.get_meta_data", fake_get_meta)
+    generate_meta_data(app)
+    assert called is False

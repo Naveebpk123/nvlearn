@@ -15,6 +15,7 @@ from ..services.extraction_service import (
 )
 from ..services.metadata_service import get_meta_data, normalize_metadata
 from ..services.note_service import format_note_content
+from ai_service import MissingAPIKeyError
 from utils import md_to_html
 from vector_store import upsert_note_vector
 
@@ -178,6 +179,10 @@ def upload_note_file():
             "note_id": note.id,
             "md_content": note.md_content,
         })
+
+    except MissingAPIKeyError as e:
+        db.session.rollback()
+        return jsonify({"status": "error", "message": str(e), "redirect": "/settings#ai"}), 400
 
     except Exception as e:
         db.session.rollback()

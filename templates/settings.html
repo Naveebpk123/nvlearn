@@ -222,9 +222,10 @@
                     <div class="settings-subcard-header">
                         <h3>Google Gemini API Key</h3>
                         <span id="geminiKeyBadge" class="status-badge {{ 'active-key' if has_gemini_key else '' }}">
-                            {{ 'Personal Gemini key active' if has_gemini_key else 'Using default server key' }}
+                            {{ 'Personal Gemini key active' if has_gemini_key else 'Not configured' }}
                         </span>
                     </div>
+                    <p class="settings-hint">A personal Google AI Studio Gemini API key is required for Gemini chat, OCR diagram extraction, and metadata generation (stored encrypted at rest).</p>
 
                     <div class="form-control">
                         <label for="geminiApiKeyInput">API Key</label>

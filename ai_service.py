@@ -31,11 +31,15 @@ dotenv.load_dotenv()
 
 logger = logging.getLogger(__name__)
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN")
-CLOUDFLARE_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID")
 
-gemini_client = genai.Client(api_key=GEMINI_API_KEY)
+class MissingAPIKeyError(Exception):
+    """Raised when no personal AI API key is configured for the requested operation."""
+
+    def __init__(
+        self,
+        message="No personal AI API key configured. Please add your Gemini or Cloudflare key in Settings.",
+    ):
+        super().__init__(message)
 
 
 # ── Error + validation helpers ────────────────────────────────────────
@@ -163,6 +167,54 @@ def ask_intent_router(contents, username="", chat_only=False, new_session=False,
             messages.append({"role": "assistant", "content": msg_content})
 
     cf_account_id, cf_api_token = _get_cloudflare_credentials(user)
+    if not (cf_account_id and cf_api_token):
+        client = _get_gemini_client_for_user(user)
+        if client is None:
+            raise MissingAPIKeyError()
+
+        router_prompt = (
+            system_content
+            + "\n\nConversation history:\n"
+            + "\n".join(
+                f"{m['role'].upper()}: {m['content']}" for m in messages[1:]
+            )
+        )
+        last_err = None
+        for model in ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash"]:
+            try:
+                res = client.models.generate_content(
+                    model=model,
+                    contents=router_prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                    ),
+                )
+                response_json = parse_json_object(
+                    res.text,
+                    "NVLearn AI is currently experiencing some errors. Please try again.",
+                )
+                if is_ai_error(response_json):
+                    return response_json
+                validation_error = validate_router_response(response_json)
+                if validation_error:
+                    return validation_error
+                return response_json
+            except Exception as e:
+                last_err = e
+                logger.warning("[ask_intent_router] Gemini router '%s' failed: %s", model, e)
+                if is_rate_limit_error(e):
+                    time.sleep(2)
+                continue
+        if last_err and is_rate_limit_error(last_err):
+            return ai_error(
+                "rate_limit",
+                "NVLearn AI is receiving too many requests right now. Please wait a few minutes before trying again.",
+            )
+        return ai_error(
+            "api_error",
+            "NVLearn AI is currently experiencing some issues. Please try again shortly.",
+        )
+
     url = (
         f"https://api.cloudflare.com/client/v4/accounts/"
         f"{cf_account_id}/ai/run/@cf/meta/llama-3.3-70b-instruct-fp8-fast"
@@ -273,6 +325,8 @@ def build_ai_instructions(contents, username, metadata=False, chat_only=False, n
             ):
                 return "error"
             return json_metadata["meta_data"]
+        except MissingAPIKeyError:
+            raise
         except Exception as e:
             logger.exception(
                 "[build_ai_instructions] Metadata generation failed: %s", e
@@ -375,7 +429,7 @@ def _resolve_user(user=None):
 
 
 def _get_gemini_client_for_user(user=None):
-    """Return a per-user Gemini client if the user saved a personal key, else the global client."""
+    """Return a per-user Gemini client if the user saved a personal key, else None."""
     resolved = _resolve_user(user)
     if resolved and getattr(resolved, "gemini_api_key_encrypted", None):
         try:
@@ -384,11 +438,11 @@ def _get_gemini_client_for_user(user=None):
                 return genai.Client(api_key=personal_key)
         except Exception as e:
             logger.warning("[ai_service] Failed to use personal Gemini key: %s", e)
-    return gemini_client
+    return None
 
 
 def _get_cloudflare_credentials(user=None):
-    """Return (account_id, api_token) from the user's encrypted credentials or env fallback."""
+    """Return (account_id, api_token) strictly from the user's encrypted credentials."""
     resolved = _resolve_user(user)
     if (
         resolved
@@ -402,8 +456,6 @@ def _get_cloudflare_credentials(user=None):
                 return acct_id, api_tok
         except Exception as e:
             logger.warning("[ai_service] Failed to decrypt user Cloudflare credentials: %s", e)
-    if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN:
-        return CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN
     return None, None
 
 
@@ -529,8 +581,18 @@ def ask_gemini(question, action, user=None, count=None):
         effective_count = getattr(resolved_user, "default_practice_count", None) or 10
 
     provider_order = _get_provider_order(resolved_user)
+    client = _get_gemini_client_for_user(resolved_user)
     cf_account_id, cf_api_token = _get_cloudflare_credentials(resolved_user)
     can_use_cf = bool(cf_account_id and cf_api_token and action != "detect_regions")
+
+    if action == "detect_regions" and client is None:
+        raise MissingAPIKeyError(
+            "Gemini API key is required for image/OCR extraction. Please configure it in Settings."
+        )
+    if provider_order == "gemini_only" and client is None:
+        raise MissingAPIKeyError()
+    if provider_order in {"gemini_first", "cloudflare_first"} and client is None and not can_use_cf:
+        raise MissingAPIKeyError()
 
     if provider_order == "cloudflare_first" and can_use_cf:
         cf_result = _run_cloudflare_for_action(
@@ -538,8 +600,6 @@ def ask_gemini(question, action, user=None, count=None):
         )
         if cf_result is not None:
             return cf_result
-
-    client = _get_gemini_client_for_user(resolved_user)
 
     lite_models = [
         "gemini-3.5-flash-lite",
@@ -570,6 +630,8 @@ def ask_gemini(question, action, user=None, count=None):
 
     last_error = None
     for model in models_to_try:
+        if client is None:
+            break
         try:
             if action == "create_note":
                 response = client.models.generate_content(

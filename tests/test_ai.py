@@ -185,3 +185,37 @@ def test_ai_response_handles_gemini_error(logged_in_client, db, user, monkeypatc
     assert response.status_code == 200
     data = response.get_json()
     assert "gemini failed" in data["chat"]
+
+
+# ── BYOK & Missing API Key Handling ───────────────────────────────────────────
+
+
+def test_ai_chat_shows_warning_banner_when_no_api_key(logged_in_client):
+    resp = logged_in_client.get("/ai-chat")
+    assert resp.status_code == 200
+    assert b"No AI API key configured." in resp.data
+    assert b"/settings/#ai" in resp.data
+
+
+def test_ai_chat_hides_warning_banner_when_user_has_gemini_key(
+    logged_in_client, db, user
+):
+    from app.settings.crypto import encrypt_secret
+
+    user.gemini_api_key_encrypted = encrypt_secret("AIza-fake-key-1234")
+    db.session.commit()
+
+    resp = logged_in_client.get("/ai-chat")
+    assert resp.status_code == 200
+    assert b"No AI API key configured." not in resp.data
+
+
+def test_ai_response_returns_400_json_when_missing_api_key(logged_in_client):
+    resp = logged_in_client.post(
+        "/ai-response",
+        json={"contents": [{"role": "user", "contents": "Hello"}]},
+    )
+    assert resp.status_code == 400
+    data = resp.get_json()
+    assert data["status"] == "error"
+    assert data["redirect"] == "/settings#ai"

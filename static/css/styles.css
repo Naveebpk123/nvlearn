@@ -3616,3 +3616,54 @@ html.dark {
     display: flex;
     justify-content: flex-start;
 }
+
+/* ==========================================================================
+   AI Chat Missing Key Warning Banner
+   ========================================================================== */
+
+.ai-key-warning-banner {
+    width: 100%;
+    max-width: 760px;
+    margin: 0 auto 16px;
+    padding: 12px 16px;
+    border-radius: 10px;
+    background-color: var(--bg-subtle);
+    border: 1px solid var(--color-unanswered);
+    color: var(--text-main);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.ai-key-warning-icon {
+    color: var(--color-unanswered);
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+}
+
+.ai-key-warning-body {
+    flex: 1;
+    min-width: 220px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 0.9rem;
+}
+
+.ai-key-warning-body span {
+    color: var(--text-muted);
+    font-size: 0.84rem;
+}
+
+.ai-key-warning-link {
+    color: var(--accent-text);
+    font-weight: 600;
+    font-size: 0.9rem;
+    white-space: nowrap;
+}
+
+.ai-key-warning-link:hover {
+    text-decoration: underline;
+}
