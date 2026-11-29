@@ -3204,3 +3204,195 @@ html.dark {
         scrollbar-color: var(--sb-thumb) var(--sb-track);
     }
 }
+
+/* ==========================================================================
+   Settings Page & Profile Tab
+   ========================================================================== */
+
+.settings-container {
+    width: 100%;
+    max-width: 920px;
+    margin: 0 auto;
+    padding: 12px 0 40px;
+}
+
+.settings-header {
+    text-align: left;
+    margin-bottom: 20px;
+}
+
+.settings-header h1 {
+    margin: 0;
+}
+
+.settings-layout {
+    display: grid;
+    grid-template-columns: 220px 1fr;
+    gap: 24px;
+    align-items: start;
+}
+
+.settings-nav {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    background-color: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    padding: 10px;
+    box-shadow: 0 2px 8px var(--shadow-color);
+}
+
+.settings-tab-btn {
+    width: 100%;
+    text-align: left;
+    padding: 10px 14px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.95rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.settings-tab-btn:hover {
+    color: var(--accent-text);
+    background-color: var(--bg-subtle);
+}
+
+.settings-tab-btn.active {
+    color: var(--accent-text);
+    background-color: var(--accent-soft);
+    border-color: var(--accent-border);
+    font-weight: 600;
+}
+
+.settings-panels {
+    min-width: 0;
+}
+
+.settings-panel {
+    background-color: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    padding: 24px;
+    box-shadow: 0 2px 10px var(--shadow-color);
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.settings-panel h2 {
+    margin: 0 0 4px 0;
+    font-size: 1.25rem;
+}
+
+.settings-panel .form-control {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+}
+
+.settings-panel .form-control label {
+    font-weight: 600;
+    font-size: 0.9rem;
+    color: var(--text-main);
+}
+
+#emailVerifyBox {
+    background-color: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    border-radius: 10px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+#emailVerifyBox.hidden {
+    display: none;
+}
+
+.email-verify-hint {
+    margin: 0;
+    font-size: 0.9rem;
+    color: var(--text-main);
+}
+
+.email-verify-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.email-verify-row .form-input {
+    max-width: 160px;
+    letter-spacing: 0.15em;
+    font-weight: 600;
+}
+
+.settings-password-section {
+    padding-top: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    align-items: flex-start;
+}
+
+#changePasswordFields {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+#changePasswordFields.hidden {
+    display: none;
+}
+
+.panel-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-color);
+}
+
+.settings-placeholder-card {
+    background-color: var(--bg-subtle);
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    padding: 20px;
+}
+
+.settings-placeholder-card h3 {
+    margin: 0 0 6px 0;
+    font-size: 1.05rem;
+}
+
+.settings-placeholder-card p {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 0.92rem;
+}
+
+@media (max-width: 760px) {
+    .settings-layout {
+        grid-template-columns: 1fr;
+        gap: 16px;
+    }
+
+    .settings-nav {
+        flex-direction: row;
+        overflow-x: auto;
+    }
+
+    .settings-tab-btn {
+        width: auto;
+        white-space: nowrap;
+    }
+}

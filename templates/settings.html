@@ -1,0 +1,127 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+
+{% block content %}
+<div class="settings-container">
+    <header class="settings-header">
+        <h1>Settings</h1>
+    </header>
+
+    <div class="settings-layout">
+        <aside class="settings-nav" role="tablist" aria-label="Settings sections">
+            <button type="button" class="settings-tab-btn active" data-tab="profile" role="tab" aria-selected="true">
+                Profile
+            </button>
+            <button type="button" class="settings-tab-btn" data-tab="ai" role="tab" aria-selected="false">
+                AI &amp; API Key
+            </button>
+            <button type="button" class="settings-tab-btn" data-tab="breaks" role="tab" aria-selected="false">
+                Breaks
+            </button>
+        </aside>
+
+        <div class="settings-panels">
+            <section id="tab-profile" class="settings-panel" role="tabpanel">
+                <h2>Profile Settings</h2>
+
+                <div class="form-control">
+                    <label for="settingsUsername">Username</label>
+                    <input type="text" id="settingsUsername" class="form-input" value="{{ current_user.name }}" maxlength="250" autocomplete="username">
+                </div>
+
+                <div class="form-control">
+                    <label for="settingsEmail">Email</label>
+                    <input type="email" id="settingsEmail" class="form-input" value="{{ current_user.email }}" maxlength="100" autocomplete="email">
+                </div>
+
+                <div id="emailVerifyBox" class="hidden">
+                    <p class="email-verify-hint">Enter the 6-digit verification code sent to your new email address:</p>
+                    <div class="email-verify-row">
+                        <input type="text" id="emailOtpInput" class="form-input" maxlength="6" inputmode="numeric" pattern="\d{6}" placeholder="123456" autocomplete="one-time-code">
+                        <button type="button" id="verifyEmailOtpBtn" class="button">Verify</button>
+                        <button type="button" id="cancelEmailOtpBtn" class="button cancel">Cancel</button>
+                    </div>
+                </div>
+
+                <div class="settings-password-section">
+                    <button type="button" id="showChangePasswordBtn" class="button cancel">Change Password</button>
+
+                    <div id="changePasswordFields" class="hidden">
+                        <div class="form-control">
+                            <label for="settingsCurrentPassword">Current Password</label>
+                            <div class="password-wrapper">
+                                <input type="password" id="settingsCurrentPassword" class="form-input" autocomplete="current-password">
+                                <button type="button" class="password-toggle-btn" aria-label="Show password">
+                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                                        <circle cx="12" cy="12" r="3"/>
+                                    </svg>
+                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+                                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
+                                        <line x1="1" y1="1" x2="23" y2="23"/>
+                                    </svg>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="form-control">
+                            <label for="settingsNewPassword">New Password</label>
+                            <div class="password-wrapper">
+                                <input type="password" id="settingsNewPassword" class="form-input" minlength="6" autocomplete="new-password">
+                                <button type="button" class="password-toggle-btn" aria-label="Show password">
+                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                                        <circle cx="12" cy="12" r="3"/>
+                                    </svg>
+                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+                                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
+                                        <line x1="1" y1="1" x2="23" y2="23"/>
+                                    </svg>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="form-control">
+                            <label for="settingsConfirmPassword">Confirm New Password</label>
+                            <div class="password-wrapper">
+                                <input type="password" id="settingsConfirmPassword" class="form-input" minlength="6" autocomplete="new-password">
+                                <button type="button" class="password-toggle-btn" aria-label="Show password">
+                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                                        <circle cx="12" cy="12" r="3"/>
+                                    </svg>
+                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+                                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
+                                        <line x1="1" y1="1" x2="23" y2="23"/>
+                                    </svg>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="panel-actions">
+                    <button type="button" id="saveProfileSettingsBtn" class="button" disabled>Save Changes</button>
+                    <button type="button" id="cancelPasswordChangeBtn" class="button cancel hidden">Cancel</button>
+                </div>
+            </section>
+
+            <section id="tab-ai" class="settings-panel hidden" role="tabpanel">
+                <h2>AI &amp; API Key</h2>
+                <div class="settings-placeholder-card">
+                    <h3>Coming Soon</h3>
+                    <p>Configure your personal Gemini API key and AI preferences here in a future update.</p>
+                </div>
+            </section>
+
+            <section id="tab-breaks" class="settings-panel hidden" role="tabpanel">
+                <h2>Breaks</h2>
+                <div class="settings-placeholder-card">
+                    <h3>Coming Soon</h3>
+                    <p>Customize study break reminders and Pomodoro intervals here in a future update.</p>
+                </div>
+            </section>
+        </div>
+    </div>
+</div>
+{% endblock %}

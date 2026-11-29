@@ -66,6 +66,7 @@ def create_app(config_class=Config):
     from .ai import bp as ai_bp
     from .practice import bp as practice_bp
     from .chat import bp as chat_bp
+    from .settings import settings_bp
 
     app.register_blueprint(main_bp)
     app.register_blueprint(auth_bp)
@@ -75,6 +76,7 @@ def create_app(config_class=Config):
     app.register_blueprint(ai_bp)
     app.register_blueprint(practice_bp)
     app.register_blueprint(chat_bp)
+    app.register_blueprint(settings_bp)
 
     with app.app_context():
         db.create_all()

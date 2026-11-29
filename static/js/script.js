@@ -1836,3 +1836,213 @@ document.addEventListener('DOMContentLoaded', () => {
         typesetMath(readNoteContent);
     }
 });
+
+
+// ==========================================================================
+// Settings Page & Profile Tab
+// ==========================================================================
+(function initSettingsPage() {
+    const settingsContainer = document.querySelector('.settings-container');
+    if (!settingsContainer) return;
+
+    const tabBtns = settingsContainer.querySelectorAll('.settings-tab-btn');
+    const panels = settingsContainer.querySelectorAll('.settings-panel');
+
+    function activateTab(tabName, updateHash = true) {
+        const targetPanel = document.getElementById(`tab-${tabName}`);
+        if (!targetPanel) return;
+
+        tabBtns.forEach(btn => {
+            const isActive = btn.dataset.tab === tabName;
+            btn.classList.toggle('active', isActive);
+            btn.setAttribute('aria-selected', String(isActive));
+        });
+        panels.forEach(panel => {
+            panel.classList.toggle('hidden', panel.id !== `tab-${tabName}`);
+        });
+
+        if (updateHash && window.location.hash !== `#${tabName}`) {
+            history.replaceState(null, '', `#${tabName}`);
+        }
+    }
+
+    tabBtns.forEach(btn => {
+        btn.addEventListener('click', () => activateTab(btn.dataset.tab, true));
+    });
+
+    const initialHash = window.location.hash.replace('#', '');
+    if (initialHash && document.getElementById(`tab-${initialHash}`)) {
+        activateTab(initialHash, false);
+    }
+
+    // Profile tab elements
+    const usernameInput = document.getElementById('settingsUsername');
+    const emailInput = document.getElementById('settingsEmail');
+    const emailVerifyBox = document.getElementById('emailVerifyBox');
+    const emailOtpInput = document.getElementById('emailOtpInput');
+    const verifyEmailOtpBtn = document.getElementById('verifyEmailOtpBtn');
+    const cancelEmailOtpBtn = document.getElementById('cancelEmailOtpBtn');
+
+    const showChangePasswordBtn = document.getElementById('showChangePasswordBtn');
+    const changePasswordFields = document.getElementById('changePasswordFields');
+    const currentPasswordInput = document.getElementById('settingsCurrentPassword');
+    const newPasswordInput = document.getElementById('settingsNewPassword');
+    const confirmPasswordInput = document.getElementById('settingsConfirmPassword');
+    const cancelPasswordChangeBtn = document.getElementById('cancelPasswordChangeBtn');
+    const saveProfileSettingsBtn = document.getElementById('saveProfileSettingsBtn');
+
+    if (!usernameInput || !emailInput || !saveProfileSettingsBtn) return;
+
+    let initialUsername = usernameInput.value.trim();
+    let initialEmail = emailInput.value.trim().toLowerCase();
+
+    function isPasswordSectionOpen() {
+        return changePasswordFields && !changePasswordFields.classList.contains('hidden');
+    }
+
+    function updateSaveBtnState() {
+        const usernameChanged = usernameInput.value.trim() !== initialUsername;
+        const emailChanged = emailInput.value.trim().toLowerCase() !== initialEmail;
+        const passwordOpen = isPasswordSectionOpen();
+        saveProfileSettingsBtn.disabled = !(usernameChanged || emailChanged || passwordOpen);
+    }
+
+    usernameInput.addEventListener('input', updateSaveBtnState);
+    emailInput.addEventListener('input', updateSaveBtnState);
+
+    showChangePasswordBtn?.addEventListener('click', () => {
+        showChangePasswordBtn.classList.add('hidden');
+        changePasswordFields?.classList.remove('hidden');
+        cancelPasswordChangeBtn?.classList.remove('hidden');
+        updateSaveBtnState();
+        currentPasswordInput?.focus();
+    });
+
+    function closePasswordSection() {
+        if (currentPasswordInput) currentPasswordInput.value = '';
+        if (newPasswordInput) newPasswordInput.value = '';
+        if (confirmPasswordInput) confirmPasswordInput.value = '';
+        changePasswordFields?.classList.add('hidden');
+        cancelPasswordChangeBtn?.classList.add('hidden');
+        showChangePasswordBtn?.classList.remove('hidden');
+        updateSaveBtnState();
+    }
+
+    cancelPasswordChangeBtn?.addEventListener('click', closePasswordSection);
+
+    saveProfileSettingsBtn.addEventListener('click', async () => {
+        const newUsername = usernameInput.value.trim();
+        const newEmail = emailInput.value.trim().toLowerCase();
+        const usernameChanged = newUsername !== initialUsername;
+        const emailChanged = newEmail !== initialEmail;
+        const passwordOpen = isPasswordSectionOpen();
+
+        if (!usernameChanged && !emailChanged && !passwordOpen) return;
+
+        saveProfileSettingsBtn.disabled = true;
+
+        try {
+            if (usernameChanged) {
+                const res = await fetch('/settings/update-username', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username: newUsername }),
+                });
+                const data = await res.json();
+                if (!res.ok || data.status !== 'success') {
+                    flash(data.message || 'Could not update username.', 'error');
+                } else {
+                    initialUsername = data.username || newUsername;
+                    usernameInput.value = initialUsername;
+                    flash(data.message || 'Username updated.', 'success');
+                }
+            }
+
+            if (emailChanged) {
+                const emailRegex = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}$/;
+                if (!emailRegex.test(newEmail) || newEmail.includes('..') || newEmail.startsWith('.') || newEmail.includes('.@')) {
+                    flash('Please enter a valid email address.', 'error');
+                } else {
+                    const res = await fetch('/settings/request-email-change', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ email: newEmail }),
+                    });
+                    const data = await res.json();
+                    if (!res.ok || data.status !== 'success') {
+                        flash(data.message || 'Could not request email change.', 'error');
+                    } else {
+                        emailVerifyBox?.classList.remove('hidden');
+                        emailOtpInput?.focus();
+                        flash(data.message || 'Verification code sent to your new email.', 'info');
+                    }
+                }
+            }
+
+            if (passwordOpen) {
+                const res = await fetch('/settings/change-password', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        current_password: currentPasswordInput?.value || '',
+                        new_password: newPasswordInput?.value || '',
+                        confirm_password: confirmPasswordInput?.value || '',
+                    }),
+                });
+                const data = await res.json();
+                if (!res.ok || data.status !== 'success') {
+                    flash(data.message || 'Could not update password.', 'error');
+                } else {
+                    closePasswordSection();
+                    flash(data.message || 'Password updated successfully.', 'success');
+                }
+            }
+        } catch (err) {
+            console.error('[settings] save error:', err);
+            flash('An unexpected error occurred while saving settings.', 'error');
+        } finally {
+            updateSaveBtnState();
+        }
+    });
+
+    verifyEmailOtpBtn?.addEventListener('click', async () => {
+        const code = (emailOtpInput?.value || '').trim();
+        if (!code) {
+            flash('Please enter the 6-digit verification code.', 'error');
+            return;
+        }
+        try {
+            const res = await fetch('/settings/verify-email-change', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ code }),
+            });
+            const data = await res.json();
+            if (!res.ok || data.status !== 'success') {
+                flash(data.message || 'Invalid verification code.', 'error');
+                return;
+            }
+            initialEmail = (data.email || emailInput.value).trim().toLowerCase();
+            emailInput.value = initialEmail;
+            if (emailOtpInput) emailOtpInput.value = '';
+            emailVerifyBox?.classList.add('hidden');
+            updateSaveBtnState();
+            flash(data.message || 'Email updated successfully.', 'success');
+        } catch (err) {
+            console.error('[settings] verify email error:', err);
+            flash('Could not verify email change.', 'error');
+        }
+    });
+
+    cancelEmailOtpBtn?.addEventListener('click', async () => {
+        try {
+            await fetch('/settings/cancel-email-change', { method: 'POST' });
+        } catch (err) {
+            console.error('[settings] cancel email error:', err);
+        }
+        emailInput.value = initialEmail;
+        if (emailOtpInput) emailOtpInput.value = '';
+        emailVerifyBox?.classList.add('hidden');
+        updateSaveBtnState();
+    });
+})();

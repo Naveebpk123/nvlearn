@@ -90,8 +90,8 @@ def register():
             session["pending_auth_email"] = form.email.data
             if not send_email_threaded(
                 form.email.data,
-                "Your verification code",
-                f"Type this 6 digit code to finish your account setup: {verification_code}",
+                "Verify your NVLearn account",
+                f"Your 6-digit verification code is: {verification_code}\n\nThis code expires in 10 minutes.",
             ):
                 raise RuntimeError("Failed to send verification email.")
 
@@ -175,8 +175,8 @@ def login():
                 session["pending_auth_email"] = user.email
                 send_email_threaded(
                     user.email,
-                    "Your verification code",
-                    f"Type this 6 digit code to finish your login: {verification_code}",
+                    "Verify your NVLearn login",
+                    f"Your 6-digit verification code is: {verification_code}\n\nThis code expires in 10 minutes.",
                 )
                 flash(f"Type the 6 digit code sent to {user.email}.", "success")
                 return render_template(
