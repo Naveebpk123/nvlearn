@@ -3,7 +3,7 @@ import pytest
 from app import create_app
 from app.config import Config
 from app.extensions import db as _db
-from app.models import User
+from app.models import SystemConfig, User
 from werkzeug.security import generate_password_hash
 
 
@@ -20,6 +20,15 @@ def app():
     app = create_app(TestConfig)
     with app.app_context():
         _db.create_all()
+        _db.session.add(
+            SystemConfig(
+                id=1,
+                setup_completed=True,
+                allow_separate_accounts=True,
+                require_email_confirmation=True,
+            )
+        )
+        _db.session.commit()
         yield app
         _db.session.remove()
         _db.drop_all()

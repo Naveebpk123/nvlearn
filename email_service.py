@@ -2,9 +2,8 @@
 SMTP email integration.
 
 Wraps smtplib for sending verification codes and other transactional
-emails. Env vars are read at import time; ensure `dotenv.load_dotenv()`
-has run before this module is imported (app/config.py handles this on
-app bootstrap).
+emails. Credentials are resolved dynamically from SystemConfig (with
+env var fallback) at send time.
 """
 
 import logging
@@ -13,19 +12,64 @@ import smtplib
 import threading
 from email.message import EmailMessage
 
+from flask import has_app_context
+
 logger = logging.getLogger(__name__)
 
 SMTP_SERVER = "smtp.gmail.com"
 SMTP_PORT = 587
-EMAIL = os.getenv("EMAIL")
-EMAIL_PASSWORD = os.getenv("APP_PASSWORD")
 
 
-def send_email(recipient, subject, msg_content):
+def get_smtp_credentials() -> tuple[str | None, str | None]:
+    """Resolve (smtp_email, smtp_app_password) from SystemConfig or environment variables."""
+    if has_app_context():
+        try:
+            from app.models import SystemConfig
+            from app.settings.crypto import decrypt_secret
+
+            cfg = SystemConfig.get_config()
+            if cfg.smtp_email and cfg.smtp_app_password_encrypted:
+                decrypted = decrypt_secret(cfg.smtp_app_password_encrypted)
+                if decrypted:
+                    return cfg.smtp_email, decrypted
+        except Exception as e:
+            logger.warning("[get_smtp_credentials] Could not read SystemConfig: %s", e)
+
+    return os.getenv("EMAIL"), os.getenv("APP_PASSWORD")
+
+
+def test_smtp_connection(smtp_email: str, app_password: str) -> tuple[bool, str]:
+    """Test SMTP login against smtp.gmail.com:587 and return (ok, message)."""
+    if not smtp_email or not app_password:
+        return False, "Both Gmail address and App Password are required."
+    try:
+        with smtplib.SMTP(SMTP_SERVER, SMTP_PORT, timeout=15) as server:
+            server.ehlo()
+            server.starttls()
+            server.ehlo()
+            server.login(smtp_email, app_password)
+        return True, "SMTP connection verified."
+    except Exception as e:
+        logger.warning("[test_smtp_connection] SMTP test failed: %s", e)
+        return False, str(e)
+
+
+def send_email(
+    recipient,
+    subject,
+    msg_content,
+    sender_email: str | None = None,
+    sender_password: str | None = None,
+):
     """Send an email synchronously. Raises on failure."""
+    if not sender_email or not sender_password:
+        sender_email, sender_password = get_smtp_credentials()
+    if not sender_email or not sender_password:
+        raise RuntimeError("SMTP credentials are not configured.")
+
     msg = EmailMessage()
     msg["Subject"] = subject
-    msg["From"] = EMAIL
+    msg["From"] = sender_email
     msg["To"] = recipient
     msg.set_content(msg_content)
 
@@ -34,27 +78,38 @@ def send_email(recipient, subject, msg_content):
             server.ehlo()
             server.starttls()
             server.ehlo()
-            server.login(EMAIL, EMAIL_PASSWORD)
+            server.login(sender_email, sender_password)
             server.send_message(msg)
         logger.info(
             "[send_email] Email sent successfully to %s (subject: %s)",
-            recipient, subject,
+            recipient,
+            subject,
         )
         return True
     except Exception as e:
         logger.exception(
             "[send_email] Failed to send email to %s (subject: %s): %s",
-            recipient, subject, e,
+            recipient,
+            subject,
+            e,
         )
         raise
 
 
 def send_email_threaded(recipient, subject, msg_content):
     """Send an email in a background thread. Returns True if the thread started."""
+    sender_email, sender_password = get_smtp_credentials()
+    if not sender_email or not sender_password:
+        logger.error(
+            "[send_email_threaded] Cannot send email to %s: SMTP credentials not configured.",
+            recipient,
+        )
+        return False
+
     try:
         thread = threading.Thread(
             target=send_email,
-            args=(recipient, subject, msg_content),
+            args=(recipient, subject, msg_content, sender_email, sender_password),
             daemon=True,
         )
         thread.start()
@@ -62,6 +117,7 @@ def send_email_threaded(recipient, subject, msg_content):
     except Exception as e:
         logger.error(
             "[send_email_threaded] Failed to start email thread for %s: %s",
-            recipient, e,
+            recipient,
+            e,
         )
         return False

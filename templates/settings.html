@@ -43,6 +43,7 @@
                     </div>
                 </div>
 
+                {% if system_config and system_config.allow_separate_accounts %}
                 <div class="settings-password-section">
                     <button type="button" id="showChangePasswordBtn" class="button cancel">Change Password</button>
 
@@ -99,11 +100,118 @@
                         </div>
                     </div>
                 </div>
+                {% endif %}
 
                 <div class="panel-actions">
                     <button type="button" id="saveProfileSettingsBtn" class="button" disabled>Save Changes</button>
+                    {% if system_config and system_config.allow_separate_accounts %}
                     <button type="button" id="cancelPasswordChangeBtn" class="button cancel hidden">Cancel</button>
+                    {% endif %}
                 </div>
+
+                {% if is_admin %}
+                <div class="settings-subcard" id="instanceAuthCard" data-was-single="{{ 'true' if not (system_config and system_config.allow_separate_accounts) else 'false' }}">
+                    <div class="settings-subcard-header">
+                        <h3>Instance &amp; Account Mode</h3>
+                    </div>
+
+                    <div class="settings-toggle-row">
+                        <div class="settings-toggle-text">
+                            <label for="instanceAllowSeparate">Allow separate user accounts</label>
+                            <span class="settings-hint">Off = single-user local mode with auto-login. On = multi-user login &amp; registration.</span>
+                        </div>
+                        <label class="toggle-switch" aria-label="Allow separate user accounts">
+                            <input type="checkbox" id="instanceAllowSeparate" {{ 'checked' if system_config and system_config.allow_separate_accounts else '' }}>
+                            <span class="toggle-slider"></span>
+                        </label>
+                    </div>
+
+                    <div id="instanceRequireEmailRow" class="settings-toggle-row {{ '' if system_config and system_config.allow_separate_accounts else 'hidden' }}">
+                        <div class="settings-toggle-text">
+                            <label for="instanceRequireEmail">Require email confirmation</label>
+                            <span class="settings-hint">Require 6-digit OTP codes via Gmail SMTP for logins, registrations, and email changes.</span>
+                        </div>
+                        <label class="toggle-switch" aria-label="Require email confirmation">
+                            <input type="checkbox" id="instanceRequireEmail" {{ 'checked' if (not system_config) or system_config.require_email_confirmation else '' }}>
+                            <span class="toggle-slider"></span>
+                        </label>
+                    </div>
+
+                    <div id="instanceSmtpBox" class="{{ '' if (system_config and system_config.allow_separate_accounts and system_config.require_email_confirmation) else 'hidden' }}">
+                        <div class="form-control">
+                            <label for="instanceSmtpEmail">Gmail Address</label>
+                            <input type="email" id="instanceSmtpEmail" class="form-input" value="{{ smtp_email }}" placeholder="{{ 'Configured via .env' if has_env_smtp else 'you@gmail.com' }}" autocomplete="off">
+                        </div>
+
+                        <div class="form-control">
+                            <label for="instanceSmtpPassword">Gmail App Password</label>
+                            <div class="password-wrapper">
+                                <input type="password" id="instanceSmtpPassword" class="form-input" placeholder="{{ '•••••••••••• (saved)' if has_smtp_password else ('Configured via .env' if has_env_smtp else '16-character App Password') }}" autocomplete="off">
+                                <button type="button" class="password-toggle-btn" aria-label="Show password">
+                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                                        <circle cx="12" cy="12" r="3"/>
+                                    </svg>
+                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+                                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
+                                        <line x1="1" y1="1" x2="23" y2="23"/>
+                                    </svg>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="settings-subcard-actions">
+                            <button type="button" id="instanceTestSmtpBtn" class="button cancel">Test SMTP</button>
+                        </div>
+                    </div>
+
+                    <div id="instanceAdminPasswordBox" class="hidden">
+                        <p class="settings-hint">Set a login email and password for your admin account before enabling separate accounts (NVLearn signs in with email + password):</p>
+                        {% if current_user.email == 'local@nvlearn.local' %}
+                        <div class="form-control">
+                            <label for="instanceAdminEmail">Admin Login Email</label>
+                            <input type="email" id="instanceAdminEmail" class="form-input" placeholder="you@example.com" maxlength="100" autocomplete="email">
+                        </div>
+                        {% endif %}
+                        <div class="form-control">
+                            <label for="instanceAdminPassword">Admin Password</label>
+                            <div class="password-wrapper">
+                                <input type="password" id="instanceAdminPassword" class="form-input" minlength="6" autocomplete="new-password">
+                                <button type="button" class="password-toggle-btn" aria-label="Show password">
+                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                                        <circle cx="12" cy="12" r="3"/>
+                                    </svg>
+                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+                                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
+                                        <line x1="1" y1="1" x2="23" y2="23"/>
+                                    </svg>
+                                </button>
+                            </div>
+                        </div>
+                        <div class="form-control">
+                            <label for="instanceAdminConfirmPassword">Confirm Admin Password</label>
+                            <div class="password-wrapper">
+                                <input type="password" id="instanceAdminConfirmPassword" class="form-input" minlength="6" autocomplete="new-password">
+                                <button type="button" class="password-toggle-btn" aria-label="Show password">
+                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                                        <circle cx="12" cy="12" r="3"/>
+                                    </svg>
+                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+                                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
+                                        <line x1="1" y1="1" x2="23" y2="23"/>
+                                    </svg>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="settings-subcard-actions">
+                        <button type="button" id="saveInstanceAuthBtn" class="button">Save Instance Settings</button>
+                    </div>
+                </div>
+                {% endif %}
             </section>
 
             <section id="tab-ai" class="settings-panel hidden" role="tabpanel">

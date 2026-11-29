@@ -48,7 +48,40 @@ class User(db.Model, UserMixin):
     default_practice_count: Mapped[Optional[int]] = mapped_column(
         Integer, nullable=True, default=10
     )
+    is_admin: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True, default=False)
     notes = relationship("Note", backref="author", lazy=True)
+
+
+class SystemConfig(db.Model):
+    __tablename__ = "system_config"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    setup_completed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    allow_separate_accounts: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    require_email_confirmation: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True
+    )
+    smtp_email: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    smtp_app_password_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    @classmethod
+    def get_config(cls) -> "SystemConfig":
+        """Fetch singleton config row id=1, creating it safely for existing installs."""
+        cfg = db.session.get(cls, 1)
+        if cfg is None:
+            has_existing_users = (
+                db.session.scalar(db.select(db.func.count(User.id))) or 0
+            ) > 0
+            cfg = cls(
+                id=1,
+                setup_completed=has_existing_users,
+                allow_separate_accounts=has_existing_users,
+                require_email_confirmation=True,
+            )
+            db.session.add(cfg)
+            db.session.commit()
+        return cfg
 
 
 class Flashcard(db.Model):

@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% block title %}First-Run Setup{% endblock %}
+
+{% block content %}
+<div class="setup-container">
+    <div class="setup-card">
+        <header class="setup-header">
+            <h1>Welcome to <span class="brand-accent">NVLearn</span></h1>
+            <p class="hero-p">Choose how you want to run this instance. You can change this later in Settings.</p>
+        </header>
+
+        <form id="setupForm" method="POST" action="{{ url_for('auth.setup') }}" novalidate>
+            <div class="settings-subcard">
+                <div class="settings-toggle-row">
+                    <div class="settings-toggle-text">
+                        <label for="setupAllowSeparate">Allow separate user accounts</label>
+                        <span class="settings-hint">Off = instant single-user local mode with no login prompt. On = multi-user login &amp; registration.</span>
+                    </div>
+                    <label class="toggle-switch" aria-label="Allow separate user accounts">
+                        <input type="checkbox" id="setupAllowSeparate" name="allow_separate_accounts" {{ 'checked' if allow_separate else '' }}>
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+            </div>
+
+            <!-- Single-User Local Mode -->
+            <div id="setupLocalSection" class="{{ 'hidden' if allow_separate else '' }}">
+                <div class="form-control">
+                    <label for="setupLocalUsername">Display Name (optional)</label>
+                    <input type="text" id="setupLocalUsername" name="local_username" class="form-input" placeholder="Student" maxlength="250">
+                </div>
+                <div class="setup-actions">
+                    <button type="submit" class="button setup-submit-btn">Start Using NVLearn</button>
+                </div>
+            </div>
+
+            <!-- Multi-User Mode -->
+            <div id="setupMultiSection" class="{{ '' if allow_separate else 'hidden' }}">
+                <div class="settings-subcard">
+                    <div class="settings-toggle-row">
+                        <div class="settings-toggle-text">
+                            <label for="setupRequireEmailConfirm">Require email confirmation (6-digit OTP)</label>
+                            <span class="settings-hint">Verify registrations, logins, and email changes using a 6-digit code via Gmail SMTP.</span>
+                        </div>
+                        <label class="toggle-switch" aria-label="Require email confirmation">
+                            <input type="checkbox" id="setupRequireEmailConfirm" name="require_email_confirmation" {{ 'checked' if require_email_confirmation is not defined or require_email_confirmation else '' }}>
+                            <span class="toggle-slider"></span>
+                        </label>
+                    </div>
+
+                    <div id="setupSmtpBox" class="{{ '' if (require_email_confirmation is not defined or require_email_confirmation) else 'hidden' }}">
+                        <div class="form-control">
+                            <label for="setupSmtpEmail">Gmail Address</label>
+                            <input type="email" id="setupSmtpEmail" name="smtp_email" class="form-input" value="{{ smtp_email or '' }}" placeholder="{{ 'Configured via .env' if has_env_smtp else 'you@gmail.com' }}" autocomplete="off">
+                        </div>
+
+                        <div class="form-control">
+                            <label for="setupSmtpPassword">Gmail App Password</label>
+                            <div class="password-wrapper">
+                                <input type="password" id="setupSmtpPassword" name="smtp_app_password" class="form-input" placeholder="{{ 'Configured via .env' if has_env_smtp else '16-character App Password' }}" autocomplete="off">
+                                <button type="button" class="password-toggle-btn" aria-label="Show password">
+                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                                        <circle cx="12" cy="12" r="3"/>
+                                    </svg>
+                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+                                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
+                                        <line x1="1" y1="1" x2="23" y2="23"/>
+                                    </svg>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="setup-smtp-actions">
+                            <button type="button" id="setupTestSmtpBtn" class="button cancel">Test SMTP</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="settings-subcard">
+                    <h3>Admin Account</h3>
+                    <div class="form-control">
+                        <label for="setupAdminUsername">Admin Username</label>
+                        <input type="text" id="setupAdminUsername" name="username" class="form-input" value="{{ username or '' }}" maxlength="250" autocomplete="username">
+                    </div>
+
+                    <div class="form-control">
+                        <label for="setupAdminEmail">Admin Email</label>
+                        <input type="email" id="setupAdminEmail" name="email" class="form-input" value="{{ email or '' }}" maxlength="100" autocomplete="email">
+                    </div>
+
+                    <div class="form-control">
+                        <label for="setupAdminPassword">Password</label>
+                        <div class="password-wrapper">
+                            <input type="password" id="setupAdminPassword" name="password" class="form-input" minlength="6" autocomplete="new-password">
+                            <button type="button" class="password-toggle-btn" aria-label="Show password">
+                                <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                                    <circle cx="12" cy="12" r="3"/>
+                                </svg>
+                                <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+                                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
+                                    <line x1="1" y1="1" x2="23" y2="23"/>
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="form-control">
+                        <label for="setupAdminConfirmPassword">Confirm Password</label>
+                        <div class="password-wrapper">
+                            <input type="password" id="setupAdminConfirmPassword" name="confirm_password" class="form-input" minlength="6" autocomplete="new-password">
+                            <button type="button" class="password-toggle-btn" aria-label="Show password">
+                                <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                                    <circle cx="12" cy="12" r="3"/>
+                                </svg>
+                                <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+                                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
+                                    <line x1="1" y1="1" x2="23" y2="23"/>
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="setup-actions">
+                    <button type="submit" class="button setup-submit-btn">Complete Setup</button>
+                </div>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}

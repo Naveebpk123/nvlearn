@@ -1,3 +1,4 @@
+import os
 import re
 import secrets
 import time
@@ -15,7 +16,7 @@ from email_service import send_email_threaded
 from . import settings_bp
 from .crypto import decrypt_secret, encrypt_secret
 from ..extensions import db
-from ..models import User
+from ..models import SystemConfig, User
 
 EMAIL_REGEX = re.compile(
     r"^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@"
@@ -63,6 +64,7 @@ def settings():
     cf_account_id = decrypt_secret(current_user.cf_account_id_encrypted) if current_user.cf_account_id_encrypted else None
     cf_api_token = decrypt_secret(current_user.cf_api_token_encrypted) if current_user.cf_api_token_encrypted else None
 
+    config = SystemConfig.get_config()
     return render_template(
         "settings.html",
         user=current_user,
@@ -74,6 +76,10 @@ def settings():
         auto_metadata_enabled=True if current_user.auto_metadata_enabled is None else current_user.auto_metadata_enabled,
         custom_ai_instructions=current_user.custom_ai_instructions or "",
         default_practice_count=current_user.default_practice_count or 10,
+        is_admin=bool(current_user.is_admin),
+        smtp_email=config.smtp_email or "",
+        has_smtp_password=bool(config.smtp_app_password_encrypted),
+        has_env_smtp=bool(os.getenv("EMAIL") and os.getenv("APP_PASSWORD")),
     )
 
 
@@ -140,6 +146,25 @@ def request_email_change():
             {"status": "error", "message": "That email address is already registered."}
         ), 400
 
+    config = SystemConfig.get_config()
+    if not (config.allow_separate_accounts and config.require_email_confirmation):
+        try:
+            current_user.email = new_email
+            db.session.commit()
+            _clear_email_change_session()
+            return jsonify(
+                {
+                    "status": "success",
+                    "requires_verification": False,
+                    "email": current_user.email,
+                    "message": "Email updated.",
+                }
+            )
+        except SQLAlchemyError as e:
+            db.session.rollback()
+            current_app.logger.error("[settings.request_email_change] DB error: %s", e)
+            return jsonify({"status": "error", "message": "Could not update email."}), 500
+
     otp = f"{secrets.randbelow(1000000):06d}"
     session["pending_email"] = new_email
     session["email_change_otp"] = otp
@@ -159,6 +184,7 @@ def request_email_change():
     return jsonify(
         {
             "status": "success",
+            "requires_verification": True,
             "message": "Verification code sent to your new email.",
         }
     )
@@ -468,3 +494,94 @@ def save_ai_preferences():
         db.session.rollback()
         current_app.logger.error("[settings.save_ai_preferences] DB error: %s", e)
         return jsonify({"status": "error", "message": "Could not save AI preferences."}), 500
+
+
+@settings_bp.route("/update-instance-auth", methods=["POST"])
+@login_required
+def update_instance_auth():
+    """Update system-wide account mode and SMTP configuration (admin only)."""
+    if not current_user.is_admin:
+        return jsonify({"status": "error", "message": "Admin privileges required."}), 403
+
+    data = request.get_json(silent=True) or {}
+    allow_separate = bool(data.get("allow_separate_accounts"))
+    require_email = bool(data.get("require_email_confirmation", True))
+    smtp_email = (data.get("smtp_email") or "").strip()
+    smtp_app_password = (data.get("smtp_app_password") or "").strip()
+    admin_email = (data.get("admin_email") or "").strip().lower()
+    admin_password = data.get("admin_password") or ""
+    confirm_admin_password = data.get("confirm_admin_password") or ""
+
+    config = SystemConfig.get_config()
+    was_single_user = not config.allow_separate_accounts
+
+    if was_single_user and allow_separate:
+        effective_admin_email = admin_email or (current_user.email or "").strip().lower()
+        if effective_admin_email == "local@nvlearn.local" or not _is_valid_email(effective_admin_email):
+            return jsonify(
+                {
+                    "status": "error",
+                    "message": "Please enter a valid login email address for your admin account.",
+                }
+            ), 400
+        if effective_admin_email != (current_user.email or "").strip().lower():
+            existing = db.session.execute(
+                db.select(User).where(
+                    User.email == effective_admin_email, User.id != current_user.id
+                )
+            ).scalar()
+            if existing:
+                return jsonify(
+                    {"status": "error", "message": "That email address is already registered."}
+                ), 400
+            current_user.email = effective_admin_email
+
+        if len(admin_password) < 6:
+            return jsonify(
+                {
+                    "status": "error",
+                    "message": "Please set an admin password (at least 6 characters) before enabling separate accounts.",
+                }
+            ), 400
+        if admin_password != confirm_admin_password:
+            return jsonify(
+                {"status": "error", "message": "Admin passwords do not match."}
+            ), 400
+        current_user.password = generate_password_hash(
+            admin_password, method="pbkdf2:sha256", salt_length=16
+        )
+
+    if allow_separate and require_email:
+        has_env_smtp = bool(os.getenv("EMAIL") and os.getenv("APP_PASSWORD"))
+        effective_email = smtp_email or config.smtp_email or ""
+        has_password = bool(smtp_app_password or config.smtp_app_password_encrypted)
+        if not (effective_email and has_password) and not has_env_smtp:
+            return jsonify(
+                {
+                    "status": "error",
+                    "message": "Gmail address and App Password are required when email confirmation is enabled.",
+                }
+            ), 400
+        if smtp_email:
+            config.smtp_email = smtp_email
+        if smtp_app_password:
+            config.smtp_app_password_encrypted = encrypt_secret(smtp_app_password)
+
+    try:
+        config.allow_separate_accounts = allow_separate
+        config.require_email_confirmation = require_email if allow_separate else False
+        db.session.commit()
+        return jsonify(
+            {
+                "status": "success",
+                "message": "Instance authentication settings saved.",
+                "allow_separate_accounts": config.allow_separate_accounts,
+                "require_email_confirmation": config.require_email_confirmation,
+            }
+        )
+    except SQLAlchemyError as e:
+        db.session.rollback()
+        current_app.logger.error("[settings.update_instance_auth] DB error: %s", e)
+        return jsonify(
+            {"status": "error", "message": "Could not save instance settings."}
+        ), 500

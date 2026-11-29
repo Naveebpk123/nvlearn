@@ -1971,6 +1971,11 @@ document.addEventListener('DOMContentLoaded', () => {
                     const data = await res.json();
                     if (!res.ok || data.status !== 'success') {
                         flash(data.message || 'Could not request email change.', 'error');
+                    } else if (data.requires_verification === false) {
+                        initialEmail = (data.email || newEmail).trim().toLowerCase();
+                        emailInput.value = initialEmail;
+                        emailVerifyBox?.classList.add('hidden');
+                        flash(data.message || 'Email updated.', 'success');
                     } else {
                         emailVerifyBox?.classList.remove('hidden');
                         emailOtpInput?.focus();
@@ -2292,4 +2297,139 @@ document.addEventListener('DOMContentLoaded', () => {
             flash('Could not save AI preferences.', 'error');
         }
     });
+})();
+
+
+// ==========================================================================
+// First-Run Setup & Admin Instance Auth Controls
+// ==========================================================================
+(function initSetupAndInstanceAuth() {
+    // First-run /setup page
+    const setupForm = document.getElementById('setupForm');
+    if (setupForm) {
+        const allowSeparate = document.getElementById('setupAllowSeparate');
+        const localSection = document.getElementById('setupLocalSection');
+        const multiSection = document.getElementById('setupMultiSection');
+        const requireEmail = document.getElementById('setupRequireEmailConfirm');
+        const smtpBox = document.getElementById('setupSmtpBox');
+        const testSmtpBtn = document.getElementById('setupTestSmtpBtn');
+        const smtpEmailInput = document.getElementById('setupSmtpEmail');
+        const smtpPasswordInput = document.getElementById('setupSmtpPassword');
+
+        function syncSetupVisibility() {
+            const isMulti = Boolean(allowSeparate?.checked);
+            localSection?.classList.toggle('hidden', isMulti);
+            multiSection?.classList.toggle('hidden', !isMulti);
+            smtpBox?.classList.toggle('hidden', !(isMulti && requireEmail?.checked));
+        }
+
+        allowSeparate?.addEventListener('change', syncSetupVisibility);
+        requireEmail?.addEventListener('change', syncSetupVisibility);
+        syncSetupVisibility();
+
+        testSmtpBtn?.addEventListener('click', async () => {
+            const orig = testSmtpBtn.textContent;
+            testSmtpBtn.disabled = true;
+            testSmtpBtn.textContent = 'Testing...';
+            try {
+                const res = await fetch('/setup/test-smtp', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        smtp_email: (smtpEmailInput?.value || '').trim(),
+                        smtp_app_password: (smtpPasswordInput?.value || '').trim(),
+                    }),
+                });
+                const data = await res.json();
+                flash(data.message || (res.ok ? 'SMTP connection verified.' : 'SMTP test failed.'), res.ok && data.status === 'success' ? 'success' : 'error');
+            } catch (err) {
+                console.error('[setup] test SMTP error:', err);
+                flash('SMTP test failed.', 'error');
+            } finally {
+                testSmtpBtn.disabled = false;
+                testSmtpBtn.textContent = orig;
+            }
+        });
+    }
+
+    // Settings Instance & Account Mode card (admin only)
+    const instanceCard = document.getElementById('instanceAuthCard');
+    if (instanceCard) {
+        const allowSeparate = document.getElementById('instanceAllowSeparate');
+        const requireEmailRow = document.getElementById('instanceRequireEmailRow');
+        const requireEmail = document.getElementById('instanceRequireEmail');
+        const smtpBox = document.getElementById('instanceSmtpBox');
+        const adminPassBox = document.getElementById('instanceAdminPasswordBox');
+        const adminEmailInput = document.getElementById('instanceAdminEmail');
+        const adminPassInput = document.getElementById('instanceAdminPassword');
+        const adminConfirmInput = document.getElementById('instanceAdminConfirmPassword');
+        const smtpEmailInput = document.getElementById('instanceSmtpEmail');
+        const smtpPasswordInput = document.getElementById('instanceSmtpPassword');
+        const testSmtpBtn = document.getElementById('instanceTestSmtpBtn');
+        const saveBtn = document.getElementById('saveInstanceAuthBtn');
+        const wasSingle = instanceCard.dataset.wasSingle === 'true';
+
+        function syncInstanceVisibility() {
+            const isMulti = Boolean(allowSeparate?.checked);
+            requireEmailRow?.classList.toggle('hidden', !isMulti);
+            smtpBox?.classList.toggle('hidden', !(isMulti && requireEmail?.checked));
+            adminPassBox?.classList.toggle('hidden', !(wasSingle && isMulti));
+        }
+
+        allowSeparate?.addEventListener('change', syncInstanceVisibility);
+        requireEmail?.addEventListener('change', syncInstanceVisibility);
+        syncInstanceVisibility();
+
+        testSmtpBtn?.addEventListener('click', async () => {
+            const orig = testSmtpBtn.textContent;
+            testSmtpBtn.disabled = true;
+            testSmtpBtn.textContent = 'Testing...';
+            try {
+                const res = await fetch('/setup/test-smtp', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        smtp_email: (smtpEmailInput?.value || '').trim(),
+                        smtp_app_password: (smtpPasswordInput?.value || '').trim(),
+                    }),
+                });
+                const data = await res.json();
+                flash(data.message || (res.ok ? 'SMTP connection verified.' : 'SMTP test failed.'), res.ok && data.status === 'success' ? 'success' : 'error');
+            } catch (err) {
+                console.error('[settings] test SMTP error:', err);
+                flash('SMTP test failed.', 'error');
+            } finally {
+                testSmtpBtn.disabled = false;
+                testSmtpBtn.textContent = orig;
+            }
+        });
+
+        saveBtn?.addEventListener('click', async () => {
+            try {
+                const res = await fetch('/settings/update-instance-auth', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        allow_separate_accounts: Boolean(allowSeparate?.checked),
+                        require_email_confirmation: Boolean(requireEmail?.checked),
+                        smtp_email: (smtpEmailInput?.value || '').trim(),
+                        smtp_app_password: (smtpPasswordInput?.value || '').trim(),
+                        admin_email: (adminEmailInput?.value || '').trim(),
+                        admin_password: adminPassInput?.value || '',
+                        confirm_admin_password: adminConfirmInput?.value || '',
+                    }),
+                });
+                const data = await res.json();
+                if (!res.ok || data.status !== 'success') {
+                    flash(data.message || 'Could not save instance settings.', 'error');
+                    return;
+                }
+                flash(data.message || 'Instance authentication settings saved.', 'success');
+                setTimeout(() => window.location.reload(), 600);
+            } catch (err) {
+                console.error('[settings] save instance auth error:', err);
+                flash('Could not save instance settings.', 'error');
+            }
+        });
+    }
 })();

@@ -3524,3 +3524,95 @@ html.dark {
 .toggle-switch input:checked + .toggle-slider::before {
     transform: translateX(20px);
 }
+
+/* ==========================================================================
+   First-Run Setup & Instance Auth Controls
+   ========================================================================== */
+
+.setup-container {
+    width: 100%;
+    max-width: 580px;
+    margin: 24px auto 48px;
+}
+
+.setup-card {
+    background-color: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: 14px;
+    padding: 28px;
+    box-shadow: 0 4px 16px var(--shadow-color);
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+}
+
+.setup-header {
+    text-align: left;
+}
+
+.setup-header h1 {
+    margin: 0 0 6px 0;
+}
+
+.setup-header .hero-p {
+    margin: 0;
+}
+
+#setupForm {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+#setupForm .form-control,
+#instanceSmtpBox .form-control,
+#instanceAdminPasswordBox .form-control {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+}
+
+#setupForm .form-control label,
+#instanceSmtpBox .form-control label,
+#instanceAdminPasswordBox .form-control label {
+    font-weight: 600;
+    font-size: 0.9rem;
+    color: var(--text-main);
+}
+
+#setupLocalSection,
+#setupMultiSection,
+#setupSmtpBox,
+#instanceSmtpBox,
+#instanceAdminPasswordBox {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+#setupLocalSection.hidden,
+#setupMultiSection.hidden,
+#setupSmtpBox.hidden,
+#instanceSmtpBox.hidden,
+#instanceAdminPasswordBox.hidden,
+#instanceRequireEmailRow.hidden {
+    display: none;
+}
+
+.setup-actions {
+    display: flex;
+    justify-content: flex-end;
+    padding-top: 4px;
+}
+
+.setup-submit-btn {
+    width: 100%;
+    padding: 11px 16px;
+    font-size: 0.98rem;
+}
+
+.setup-smtp-actions {
+    display: flex;
+    justify-content: flex-start;
+}

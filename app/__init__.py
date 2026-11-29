@@ -1,7 +1,8 @@
 import logging
 import os
 
-from flask import Flask
+from flask import Flask, redirect, request, url_for
+from flask_login import current_user, login_user
 
 from .config import Config
 from .extensions import db, login_manager, migrate
@@ -80,6 +81,43 @@ def create_app(config_class=Config):
 
     with app.app_context():
         db.create_all()
+
+    @app.context_processor
+    def inject_system_config():
+        from .models import SystemConfig
+
+        try:
+            return {"system_config": SystemConfig.get_config()}
+        except Exception:
+            return {"system_config": None}
+
+    @app.before_request
+    def enforce_auth_and_setup():
+        from .models import SystemConfig, User
+
+        if request.endpoint == "static" or request.path.startswith("/static/"):
+            return None
+
+        config = SystemConfig.get_config()
+        user_count = db.session.scalar(db.select(db.func.count(User.id))) or 0
+
+        # Case A: First-run setup required
+        if user_count == 0 and not config.setup_completed:
+            if request.endpoint not in {"auth.setup", "auth.test_smtp"}:
+                return redirect(url_for("auth.setup"))
+            return None
+
+        # Case B: Single-User Local Mode
+        if not config.allow_separate_accounts:
+            if not current_user.is_authenticated:
+                local_user = db.session.scalars(
+                    db.select(User).order_by(User.id.asc())
+                ).first()
+                if local_user:
+                    login_user(local_user, remember=True)
+            if request.endpoint in {"auth.login", "auth.register"}:
+                return redirect(url_for("main.home"))
+        return None
 
     from .jobs import start_scheduler
     start_scheduler(app)
