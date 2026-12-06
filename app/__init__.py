@@ -83,10 +83,26 @@ def create_app(config_class=Config):
     def inject_system_config():
         from .models import SystemConfig
 
+        drawio_index = os.path.join(
+            app.static_folder or "", "vendor", "drawio", "index.html"
+        )
+        drawio_is_local = os.path.isfile(drawio_index)
+        drawio_base_url = (
+            url_for("static", filename="vendor/drawio/index.html")
+            if drawio_is_local
+            else "https://embed.diagrams.net/"
+        )
+
         try:
-            return {"system_config": SystemConfig.get_config()}
+            sys_cfg = SystemConfig.get_config()
         except Exception:
-            return {"system_config": None}
+            sys_cfg = None
+
+        return {
+            "system_config": sys_cfg,
+            "drawio_base_url": drawio_base_url,
+            "drawio_is_local": drawio_is_local,
+        }
 
     @app.before_request
     def enforce_auth_and_setup():

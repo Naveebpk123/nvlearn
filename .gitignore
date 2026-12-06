@@ -20,3 +20,7 @@ instance/
 # Operating System files
 .DS_Store
 Thumbs.db
+
+
+# Vendored offline Draw.io (~40 MB static bundle; install via scripts/install_drawio.py)
+static/vendor/drawio/

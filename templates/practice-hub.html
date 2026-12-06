@@ -224,7 +224,7 @@
         <div class="chart-container">
             <div id="subject-performance-chart"></div>
         </div>
-        <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
+        <script src="{{ url_for('static', filename='vendor/apexcharts/apexcharts.min.js') }}"></script>
         <script>
         const isDark = document.documentElement.classList.contains('dark') || window.matchMedia('(prefers-color-scheme: dark)').matches;
         const categories = {{ graph_data['tags'] | tojson }};

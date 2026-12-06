@@ -1270,7 +1270,7 @@ if (optionUpload && noteFileInput) {
                                 const safeDataUri = rawData.replace(';base64', '%3Bbase64');
 
                                 // Wrap into a proper Draw.io XML structure with the safe image URI
-                                const drawIoXml = `<mxfile host="app.diagrams.net"><diagram name="Page-1"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="2" value="" style="shape=image;image=${safeDataUri};verticalLabelPosition=bottom;verticalAlign=top;aspect=fixed;" vertex="1" parent="1"><mxGeometry x="0" y="0" width="800" height="500" as="geometry"/></mxCell></root></mxGraphModel></diagram></mxfile>`;
+                                const drawIoXml = `<mxfile host="nvlearn"><diagram name="Page-1"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="2" value="" style="shape=image;image=${safeDataUri};verticalLabelPosition=bottom;verticalAlign=top;aspect=fixed;" vertex="1" parent="1"><mxGeometry x="0" y="0" width="800" height="500" as="geometry"/></mxCell></root></mxGraphModel></diagram></mxfile>`;
 
                                 const convertedData = await new Promise((resolve, reject) => {
                                     const iframe = document.getElementById('drawioFrame');
@@ -1279,13 +1279,16 @@ if (optionUpload && noteFileInput) {
                                         return;
                                     }
 
+                                    const baseUrl = window.NVLEARN_DRAWIO_BASE_URL || 'https://embed.diagrams.net/';
+                                    const expectedOrigin = new URL(baseUrl, window.location.origin).origin;
+
                                     const timeoutId = setTimeout(() => {
                                         window.removeEventListener('message', handleMessage);
                                         reject(new Error('Timeout'));
                                     }, 15000);
 
                                     function handleMessage(event) {
-                                        if (event.origin !== 'https://embed.diagrams.net') return;
+                                        if (event.origin !== expectedOrigin) return;
                                         try {
                                             const msg = JSON.parse(event.data);
                                             if (msg.event === 'init') {
@@ -1312,7 +1315,8 @@ if (optionUpload && noteFileInput) {
                                     }
 
                                     window.addEventListener('message', handleMessage);
-                                    iframe.src = 'https://embed.diagrams.net/?embed=1&spin=1&proto=json';
+                                    const offlineParam = window.NVLEARN_DRAWIO_IS_LOCAL ? '&offline=1' : '';
+                                    iframe.src = `${baseUrl}?embed=1${offlineParam}&spin=1&proto=json`;
                                 });
 
                                 // Save the converted xmlpng diagram back to the backend

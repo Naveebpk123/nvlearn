@@ -225,6 +225,9 @@
                     </div>
                 </div>
                 <div class="diagram-modal-body">
+                    <div id="diagramOfflineNotice" class="diagram-offline-notice hidden" role="alert">
+                        Offline mode: run <code>python scripts/install_drawio.py</code> once while online to enable offline diagram editing.
+                    </div>
                     <iframe id="drawioFrame" src="about:blank" title="Draw.io Diagram Editor"></iframe>
                 </div>
             </div>
@@ -286,11 +289,46 @@
         </div>
     </div>
 </div>
-        <script src="{{url_for('static',filename='js/script.js')}}"></script>
-        <script src="{{ url_for('static', filename='js/tiptap-bundle.js') }}"></script>
-        <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
-        <script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
         <script>
+            window.NVLEARN_DRAWIO_BASE_URL = {{ drawio_base_url | tojson }};
+            window.NVLEARN_DRAWIO_IS_LOCAL = {{ drawio_is_local | tojson }};
+        </script>
+        <script src="{{ url_for('static', filename='vendor/marked/marked.min.js') }}"></script>
+        <script src="{{ url_for('static', filename='vendor/dompurify/purify.min.js') }}"></script>
+        <script src="{{ url_for('static', filename='js/script.js') }}"></script>
+        <script src="{{ url_for('static', filename='js/tiptap-bundle.js') }}"></script>
+        <script>
+            const expectedDrawioOrigin = new URL(
+                window.NVLEARN_DRAWIO_BASE_URL || 'https://embed.diagrams.net/',
+                window.location.origin
+            ).origin;
+
+            function buildDrawioUrl(includeLibraries) {
+                const baseUrl = window.NVLEARN_DRAWIO_BASE_URL || 'https://embed.diagrams.net/';
+                const offlineParam = window.NVLEARN_DRAWIO_IS_LOCAL ? '&offline=1' : '';
+                const uiParam = includeLibraries ? '&ui=min&libraries=1' : '';
+                return `${baseUrl}?embed=1${offlineParam}&proto=json&spin=1${uiParam}`;
+            }
+
+            let drawioLoadTimeoutId = null;
+
+            function showDrawioOfflineNotice() {
+                const notice = document.getElementById('diagramOfflineNotice');
+                const iframe = document.getElementById('drawioFrame');
+                if (notice) notice.classList.remove('hidden');
+                if (iframe) iframe.style.display = 'none';
+            }
+
+            function clearDrawioOfflineNotice() {
+                if (drawioLoadTimeoutId) {
+                    clearTimeout(drawioLoadTimeoutId);
+                    drawioLoadTimeoutId = null;
+                }
+                const notice = document.getElementById('diagramOfflineNotice');
+                const iframe = document.getElementById('drawioFrame');
+                if (notice) notice.classList.add('hidden');
+                if (iframe) iframe.style.display = '';
+            }
             /**
              * Global state variables for tracking active diagram editing session.
              * - activeDiagramImg: Reference to the HTML <img> element being edited (null if creating new).
@@ -352,9 +390,20 @@
                     activeDiagramId = null;
                 }
 
+                clearDrawioOfflineNotice();
+
                 // Set iframe src to load Draw.io with postMessage protocol enabled
-                const drawUrl = 'https://embed.diagrams.net/?embed=1&spin=1&proto=json&libraries=1';
-                iframe.src = drawUrl;
+                iframe.onerror = function() {
+                    if (!window.NVLEARN_DRAWIO_IS_LOCAL) {
+                        showDrawioOfflineNotice();
+                    }
+                };
+                if (!window.NVLEARN_DRAWIO_IS_LOCAL) {
+                    drawioLoadTimeoutId = setTimeout(() => {
+                        showDrawioOfflineNotice();
+                    }, 10000);
+                }
+                iframe.src = buildDrawioUrl(true);
                 modal.style.display = 'flex';
                 document.body.style.overflow = 'hidden'; // Lock background scrolling
             }
@@ -367,6 +416,7 @@
                 const modalContent = document.getElementById('diagramModalContent');
                 const iframe = document.getElementById('drawioFrame');
 
+                clearDrawioOfflineNotice();
                 if (modal) modal.style.display = 'none';
                 if (iframe) iframe.src = 'about:blank'; // Clear iframe to free memory
                 document.body.style.overflow = '';
@@ -413,7 +463,7 @@
              */
             window.addEventListener('message', async function(event) {
                 // Verify origin for security
-                if (event.origin !== 'https://embed.diagrams.net') return;
+                if (event.origin !== expectedDrawioOrigin) return;
 
                 try {
                     const msg = JSON.parse(event.data);
@@ -421,6 +471,7 @@
 
                     // Event 1: Draw.io frame initialization completed
                     if (msg.event === 'init') {
+                        clearDrawioOfflineNotice();
                         if (iframe && iframe.contentWindow) {
                             const loadMsg = { action: 'load' };
                             if (activeDiagramData) {
@@ -1051,7 +1102,7 @@ window.convertPendingMermaidNotes = async function(notes) {
                 }, 15000);
 
                 function handleMessage(event) {
-                    if (event.origin !== 'https://embed.diagrams.net') return;
+                    if (event.origin !== expectedDrawioOrigin) return;
                     try {
                         const msg = JSON.parse(event.data);
                         if (msg.event === 'init') {
@@ -1080,7 +1131,7 @@ window.convertPendingMermaidNotes = async function(notes) {
                 window.addEventListener('message', handleMessage);
                 iframe.src = 'about:blank';
                 setTimeout(() => {
-                    iframe.src = 'https://embed.diagrams.net/?embed=1&spin=1&proto=json';
+                    iframe.src = buildDrawioUrl(false);
                 }, 0);
             });
 
@@ -1165,11 +1216,14 @@ window.addEventListener('pagehide', () => {
                 displayMath: [['$$', '$$'], ['\\[', '\\]']],
                 processEscapes: true
             },
+            chtml: {
+                fontURL: "{{ url_for('static', filename='vendor/mathjax/output/chtml/fonts/woff-v2') }}"
+            },
             options: {
                 ignoreHtmlClass: 'ProseMirror|tiptap-toolbar'
             }
         };
     </script>
-    <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>    
+    <script id="MathJax-script" async src="{{ url_for('static', filename='vendor/mathjax/tex-mml-chtml.js') }}"></script>    
     </body>
 </html>

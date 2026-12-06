@@ -46,3 +46,24 @@ def test_md_to_html_preserves_inline_and_display_latex():
     assert r"\[E = mc^2\]" in result
     assert "<em>" not in result
     assert "arithmatex" not in result
+
+
+def test_templates_contain_no_external_cdn_assets():
+    import pathlib
+    import re
+
+    templates_dir = pathlib.Path(__file__).resolve().parent.parent / "templates"
+    script_re = re.compile(r'<script\b[^>]*\bsrc=["\'](https?://[^"\']+)["\']', re.IGNORECASE)
+    link_re = re.compile(
+        r'<link\b[^>]*\brel=["\']stylesheet["\'][^>]*\bhref=["\'](https?://[^"\']+)["\']',
+        re.IGNORECASE,
+    )
+
+    offenders = []
+    for html_file in sorted(templates_dir.rglob("*.html")):
+        content = html_file.read_text(encoding="utf-8")
+        for pattern in (script_re, link_re):
+            for match in pattern.finditer(content):
+                offenders.append(f"{html_file.name}: {match.group(1)}")
+
+    assert offenders == [], f"External CDN URLs found in templates: {offenders}"

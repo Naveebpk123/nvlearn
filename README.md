@@ -82,9 +82,10 @@ In short: NVLearn helps a learner move from passive note storage to active revis
 - python-dotenv
 - `cryptography` (Fernet encryption for saved API keys and SMTP credentials)
 - **TipTap v3** (`static/js/tiptap-bundle.js` with `@tiptap/markdown`, `@tiptap/extension-table`, `@tiptap/extension-code-block-lowlight`, `@tiptap/extension-mathematics`, and local **KaTeX** assets)
-- **Marked.js** & **DOMPurify** (math-protected Markdown rendering in chat)
-- **MathJax v3** (LaTeX rendering in chat and flashcards)
-- **Draw.io** (`embed.diagrams.net` Embed API) & Mermaid diagram syntax
+- **Marked.js** & **DOMPurify** (vendored locally under `static/vendor/` for offline math-protected Markdown rendering in chat)
+- **MathJax v3** (vendored locally under `static/vendor/mathjax/` with `.woff` fonts for offline LaTeX rendering in chat and flashcards)
+- **ApexCharts** (vendored locally under `static/vendor/apexcharts/` for offline Practice Hub analytics)
+- **Draw.io** (supports self-hosted offline static bundle under `static/vendor/drawio/` via `scripts/install_drawio.py`, with automatic fallback to `embed.diagrams.net`) & Mermaid diagram syntax
 - **Cloudflare Workers AI** (BYOK role-based provider option: `@cf/meta/llama-3.3-70b-instruct-fp8-fast` with structured JSON schema output for the **Intent Router**, and `@cf/zai-org/glm-4.7-flash` / `@cf/openai/gpt-oss-20b` for the **Note & Study Engine**)
 - **Google Gemini API** (BYOK role-based provider option for the **Note & Study Engine** and/or **Intent Router** with dynamic `client.models.list()` discovery, task-aware tier sorting, per-key quota blacklisting, and Gemini Vision OCR/region localization)
 - ChromaDB
@@ -165,11 +166,13 @@ study-project/
 +-- instance/
 |   +-- notes.db           # SQLite database, created/used locally
 |   +-- chroma_db/         # ChromaDB vector database, created/used locally
++-- scripts/
+|   +-- install_drawio.py  # Zero-dependency installer for offline Draw.io static bundle
 +-- static/
 |   +-- css/styles.css     # App styles (light/dark themes, markdown typography, TipTap)
 |   +-- js/script.js       # Client-side interactions, universal Markdown/MathJax renderer
 |   +-- js/tiptap-bundle.js # Local offline-ready TipTap v3 + KaTeX + lowlight bundle
-|   +-- vendor/katex/      # Local KaTeX CSS and fonts
+|   +-- vendor/            # Vendored offline JS/font assets (marked, dompurify, mathjax, apexcharts, katex, optional drawio/)
 +-- templates/             # Jinja templates
 +-- tests/                 # Pytest suite (~125+ tests across 9 modules)
 ```
@@ -256,7 +259,17 @@ $env:FLASK_APP = "app:create_app"
 flask db upgrade
 ```
 
-### 7. Install with a Provided Database
+### 7. Install Offline Draw.io Support (Optional / Recommended)
+
+To use the Draw.io diagram editor and Mermaid-to-Draw.io background converter completely offline, run the zero-dependency installer once while online:
+
+```powershell
+python scripts/install_drawio.py
+```
+
+This extracts the static Draw.io webapp into `static/vendor/drawio/` (gitignored). If `static/vendor/drawio/index.html` is not present, NVLearn automatically falls back to `https://embed.diagrams.net/`.
+
+### 8. Install with a Provided Database
 
 If you received a pre-made `notes.db` file, use it to start with its existing accounts, notes, diagrams, flashcards, and quizzes. Database files are intentionally excluded from Git, so obtain the file through the project owner or another approved private channel; it is not part of a normal clone.
 
