@@ -2,12 +2,13 @@ import math
 import re
 from typing import Any, Dict, List, Optional
 
-from flask import current_app
+from flask import current_app, has_request_context
+from flask_login import current_user
 from ai_service import ask_gemini, is_ai_error
 from vector_store import search_notes_vector
 
 from ..extensions import db
-from ..models import Note
+from ..models import Note, User
 from .diagram_service import prepare_note_and_diagrams
 
 import logging
@@ -93,6 +94,35 @@ def get_notes_for_action(topic: str, user_id: int, edit_mode: bool = False):
     return get_vector_matched_notes(topic, user_id, edit_mode=edit_mode)
 
 
+def get_user_context_window(user=None) -> int:
+    """Return the clamped AI context token budget (2048..131072) for user or app default."""
+    resolved = user
+    if (
+        resolved is None
+        and has_request_context()
+        and getattr(current_user, "is_authenticated", False)
+    ):
+        resolved = current_user
+    raw = getattr(resolved, "ai_context_window", None) if resolved is not None else None
+    if raw is None:
+        try:
+            raw = current_app.config.get("MAX_CONTEXT_TOKENS", 6000)
+        except RuntimeError:
+            raw = 6000
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        val = 6000
+    return max(2048, min(131072, val))
+
+
+def get_history_token_budget(user=None) -> int:
+    """Return token budget after reserving headroom for system instructions and completion."""
+    context_window = get_user_context_window(user)
+    reserved = min(2048, max(768, int(context_window * 0.30)))
+    return max(512, context_window - reserved)
+
+
 def count_tokens(text: str) -> int:
     """Return an estimated token count for text."""
     return max(1, math.ceil(len((text or "").split()) * 1.3))
@@ -123,9 +153,19 @@ def trim_messages_to_budget(messages: list, max_tokens: int) -> list:
 
 
 def chunk_notes_content(
-    notes: list, char_limit: int = MAX_CONTENT_CHAR_LIMIT, user_id: int = None
+    notes: list, char_limit: Optional[int] = None, user_id: int = None
 ):
-    """Split notes into char-limited batches, preserving associated diagram images when user_id is set."""
+    """Split notes into budget-limited batches, preserving associated diagram images when user_id is set."""
+    if char_limit is None:
+        resolved_user = None
+        if user_id is not None:
+            try:
+                resolved_user = db.session.get(User, user_id)
+            except Exception:
+                resolved_user = None
+        available_tokens = get_history_token_budget(resolved_user)
+        char_limit = max(2000, available_tokens * 4)
+
     batches = []
     current_text = ""
     current_images = []

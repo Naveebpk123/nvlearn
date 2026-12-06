@@ -292,6 +292,7 @@
         <script>
             window.NVLEARN_DRAWIO_BASE_URL = {{ drawio_base_url | tojson }};
             window.NVLEARN_DRAWIO_IS_LOCAL = {{ drawio_is_local | tojson }};
+            window.NVLEARN_AI_TIMEOUT_SECONDS = {{ ai_request_timeout | tojson }};
         </script>
         <script src="{{ url_for('static', filename='vendor/marked/marked.min.js') }}"></script>
         <script src="{{ url_for('static', filename='vendor/dompurify/purify.min.js') }}"></script>
@@ -1096,10 +1097,11 @@ window.convertPendingMermaidNotes = async function(notes) {
                 .trim();
 
             const imgData = await new Promise((resolve, reject) => {
+                const mermaidTimeoutMs = (Number(window.NVLEARN_AI_TIMEOUT_SECONDS) || 180) * 1000;
                 const timeoutId = setTimeout(() => {
                     window.removeEventListener('message', handleMessage);
                     reject(new Error('Background conversion timeout'));
-                }, 15000);
+                }, mermaidTimeoutMs);
 
                 function handleMessage(event) {
                     if (event.origin !== expectedDrawioOrigin) return;

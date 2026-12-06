@@ -15,7 +15,9 @@ from ..services.note_service import (
     check_mermaid,
     chunk_notes_content,
     extract_topic_for_search,
+    get_history_token_budget,
     get_notes_for_action,
+    get_user_context_window,
     get_vector_matched_notes,
     summarize_notes_in_batches,
     trim_messages_to_budget,
@@ -76,7 +78,9 @@ def ai_response():
             ).all()
             recent = list(reversed(recent))  # oldest first
 
-            trimmed = trim_messages_to_budget(recent, Config.MAX_CONTEXT_TOKENS)
+            trimmed = trim_messages_to_budget(
+                recent, get_history_token_budget(current_user)
+            )
             if trimmed:
                 history = [
                     {"role": m.role, "contents": m.content}

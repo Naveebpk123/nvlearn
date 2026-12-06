@@ -1281,11 +1281,12 @@ if (optionUpload && noteFileInput) {
 
                                     const baseUrl = window.NVLEARN_DRAWIO_BASE_URL || 'https://embed.diagrams.net/';
                                     const expectedOrigin = new URL(baseUrl, window.location.origin).origin;
+                                    const diagramTimeoutMs = (Number(window.NVLEARN_AI_TIMEOUT_SECONDS) || 180) * 1000;
 
                                     const timeoutId = setTimeout(() => {
                                         window.removeEventListener('message', handleMessage);
                                         reject(new Error('Timeout'));
-                                    }, 15000);
+                                    }, diagramTimeoutMs);
 
                                     function handleMessage(event) {
                                         if (event.origin !== expectedOrigin) return;
@@ -1525,8 +1526,9 @@ if (optionUpload && noteFileInput) {
             );
         });
 
+        const aiTimeoutSeconds = Number(window.NVLEARN_AI_TIMEOUT_SECONDS) || 180;
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 120000);
+        const timeoutId = setTimeout(() => controller.abort(), aiTimeoutSeconds * 1000);
 
         try {
             const response = await fetch('/upload_note_file', {
@@ -1549,7 +1551,7 @@ if (optionUpload && noteFileInput) {
             clearTimeout(timeoutId);
             if (err.name === 'AbortError') {
                 flash(
-                    'Upload is taking too long (over 2 minutes). The note may still be created — check your notes page in a minute.',
+                    `Upload is taking too long (over ${aiTimeoutSeconds}s). The note may still be created — check your notes page in a minute.`,
                     'error'
                 );
             } else {
@@ -1645,8 +1647,9 @@ chatInput?.addEventListener('keydown', async function (e) {
             userInputContainer.insertAdjacentElement('beforebegin', chatLoading);
         }
 
+        const aiTimeoutSeconds = Number(window.NVLEARN_AI_TIMEOUT_SECONDS) || 180;
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 120000);
+        const timeoutId = setTimeout(() => controller.abort(), aiTimeoutSeconds * 1000);
 
         try {
             const response = await fetch('/ai-response', {
@@ -1713,7 +1716,7 @@ chatInput?.addEventListener('keydown', async function (e) {
 
             if (error.name === 'AbortError') {
                 errorBubble.innerHTML = `
-                    <p>AI is taking too long (over 2 minutes). Please try again.</p>
+                    <p>AI is taking too long (over ${aiTimeoutSeconds}s). Please try again or increase AI Response Timeout in Settings.</p>
                     <button type="button" class="button" id="retryAiBtn">Retry</button>
                 `;
                 userInputContainer.insertAdjacentElement('beforebegin', errorBubble);
@@ -2417,6 +2420,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const autoMetadataToggle = document.getElementById('autoMetadataToggle');
     const practiceCountControl = document.getElementById('practiceCountControl');
     const aiRequestTimeoutInput = document.getElementById('ai-request-timeout');
+    const aiContextWindowInput = document.getElementById('ai-context-window');
+    const contextWindowPresets = document.getElementById('contextWindowPresets');
     const customInstructions = document.getElementById('customAiInstructions');
     const customInstructionsCount = document.getElementById('customInstructionsCount');
     const saveAiPrefsBtn = document.getElementById('saveAiPrefsBtn');
@@ -2427,6 +2432,25 @@ document.addEventListener('DOMContentLoaded', () => {
             btn.classList.add('active');
         });
     });
+
+    function syncContextWindowPresetActive() {
+        if (!contextWindowPresets || !aiContextWindowInput) return;
+        const currentVal = parseInt(aiContextWindowInput.value, 10);
+        contextWindowPresets.querySelectorAll('.oai-preset-pill').forEach(btn => {
+            btn.classList.toggle('active', parseInt(btn.dataset.tokens, 10) === currentVal);
+        });
+    }
+
+    contextWindowPresets?.querySelectorAll('.oai-preset-pill').forEach(btn => {
+        btn.addEventListener('click', () => {
+            if (aiContextWindowInput) {
+                aiContextWindowInput.value = btn.dataset.tokens || '6000';
+                syncContextWindowPresetActive();
+            }
+        });
+    });
+
+    aiContextWindowInput?.addEventListener('input', syncContextWindowPresetActive);
 
     customInstructions?.addEventListener('input', () => {
         if (customInstructionsCount) {
@@ -2439,6 +2463,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const practiceCount = activeCountBtn ? parseInt(activeCountBtn.dataset.count, 10) : 10;
         const parsedTimeout = aiRequestTimeoutInput ? parseInt(aiRequestTimeoutInput.value, 10) : 180;
         const timeoutPayload = Number.isNaN(parsedTimeout) ? 180 : parsedTimeout;
+        const parsedContextWindow = aiContextWindowInput ? parseInt(aiContextWindowInput.value, 10) : 6000;
+        const contextWindowPayload = Number.isNaN(parsedContextWindow) ? 6000 : parsedContextWindow;
         try {
             const res = await fetch('/settings/save-ai-preferences', {
                 method: 'POST',
@@ -2448,6 +2474,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     custom_ai_instructions: customInstructions?.value || '',
                     default_practice_count: practiceCount,
                     ai_request_timeout: timeoutPayload,
+                    ai_context_window: contextWindowPayload,
                 }),
             });
             const data = await res.json();
@@ -2455,8 +2482,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 flash(data.message || 'Could not save AI preferences.', 'error');
                 return;
             }
-            if (aiRequestTimeoutInput && typeof data.ai_request_timeout === 'number') {
-                aiRequestTimeoutInput.value = data.ai_request_timeout;
+            if (typeof data.ai_request_timeout === 'number') {
+                if (aiRequestTimeoutInput) aiRequestTimeoutInput.value = data.ai_request_timeout;
+                window.NVLEARN_AI_TIMEOUT_SECONDS = data.ai_request_timeout;
+            }
+            if (aiContextWindowInput && typeof data.ai_context_window === 'number') {
+                aiContextWindowInput.value = data.ai_context_window;
+                syncContextWindowPresetActive();
             }
             flash(data.message || 'AI preferences saved.', 'success');
         } catch (err) {

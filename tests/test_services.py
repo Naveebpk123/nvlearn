@@ -4,6 +4,8 @@ from app.services.note_service import (
     extract_topic_for_search,
     chunk_notes_content,
     count_tokens,
+    get_history_token_budget,
+    get_user_context_window,
     trim_messages_to_budget,
 )
 
@@ -134,3 +136,25 @@ def test_trim_messages_drops_oldest_first():
 def test_trim_messages_newest_alone_too_big_returns_empty():
     msgs = [SimpleNamespace(content="word " * 50)]
     assert trim_messages_to_budget(msgs, 10) == []
+
+
+def test_get_user_context_window_and_custom_budget_trimming(app):
+    with app.app_context():
+        assert get_user_context_window(SimpleNamespace(ai_context_window=None)) == 6000
+        assert get_user_context_window(SimpleNamespace(ai_context_window=512)) == 2048
+        assert get_user_context_window(SimpleNamespace(ai_context_window=500000)) == 131072
+        custom_user = SimpleNamespace(ai_context_window=8192)
+        assert get_user_context_window(custom_user) == 8192
+        history_budget = get_history_token_budget(custom_user)
+        assert 2048 <= history_budget < 8192
+
+    # 300-word messages (~390 tokens each) trimmed to a 900-token custom budget keeps only latest 2
+    big_msgs = [
+        SimpleNamespace(content="alpha " * 300),
+        SimpleNamespace(content="beta " * 300),
+        SimpleNamespace(content="gamma " * 300),
+        SimpleNamespace(content="delta " * 300),
+    ]
+    trimmed = trim_messages_to_budget(big_msgs, 900)
+    assert len(trimmed) == 2
+    assert trimmed == big_msgs[2:]

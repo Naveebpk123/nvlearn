@@ -63,6 +63,9 @@ class User(db.Model, UserMixin):
     ai_request_timeout: Mapped[Optional[int]] = mapped_column(
         Integer, nullable=True, default=180
     )
+    ai_context_window: Mapped[Optional[int]] = mapped_column(
+        Integer, nullable=True, default=6000
+    )
     is_admin: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True, default=False)
     notes = relationship("Note", backref="author", lazy=True)
 

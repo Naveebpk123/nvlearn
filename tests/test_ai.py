@@ -309,6 +309,8 @@ def test_settings_ai_response_timeout_save_and_validation(logged_in_client, db, 
     page_resp = logged_in_client.get("/settings/")
     assert page_resp.status_code == 200
     assert b'id="ai-request-timeout"' in page_resp.data
+    assert b'id="ai-context-window"' in page_resp.data
+    assert b"window.NVLEARN_AI_TIMEOUT_SECONDS" in page_resp.data
 
     bad_resp = logged_in_client.post(
         "/settings/save-ai-preferences",
@@ -317,9 +319,22 @@ def test_settings_ai_response_timeout_save_and_validation(logged_in_client, db, 
             "custom_ai_instructions": "",
             "default_practice_count": 10,
             "ai_request_timeout": 5,
+            "ai_context_window": 16384,
         },
     )
     assert bad_resp.status_code == 400
+
+    bad_ctx_resp = logged_in_client.post(
+        "/settings/save-ai-preferences",
+        json={
+            "auto_metadata_enabled": True,
+            "custom_ai_instructions": "",
+            "default_practice_count": 10,
+            "ai_request_timeout": 300,
+            "ai_context_window": 1024,
+        },
+    )
+    assert bad_ctx_resp.status_code == 400
 
     ok_resp = logged_in_client.post(
         "/settings/save-ai-preferences",
@@ -328,9 +343,17 @@ def test_settings_ai_response_timeout_save_and_validation(logged_in_client, db, 
             "custom_ai_instructions": "",
             "default_practice_count": 10,
             "ai_request_timeout": 300,
+            "ai_context_window": 16384,
         },
     )
     assert ok_resp.status_code == 200
-    assert ok_resp.get_json()["ai_request_timeout"] == 300
+    payload = ok_resp.get_json()
+    assert payload["ai_request_timeout"] == 300
+    assert payload["ai_context_window"] == 16384
     db.session.refresh(user)
     assert user.ai_request_timeout == 300
+    assert user.ai_context_window == 16384
+
+    chat_resp = logged_in_client.get("/ai-chat")
+    assert chat_resp.status_code == 200
+    assert b"window.NVLEARN_AI_TIMEOUT_SECONDS = 300;" in chat_resp.data

@@ -98,10 +98,24 @@ def create_app(config_class=Config):
         except Exception:
             sys_cfg = None
 
+        raw_timeout = (
+            getattr(current_user, "ai_request_timeout", None)
+            if getattr(current_user, "is_authenticated", False)
+            else None
+        )
+        default_timeout = app.config.get("AI_REQUEST_TIMEOUT", 180)
+        try:
+            ai_request_timeout = max(
+                15, min(600, int(raw_timeout if raw_timeout is not None else default_timeout))
+            )
+        except (TypeError, ValueError):
+            ai_request_timeout = 180
+
         return {
             "system_config": sys_cfg,
             "drawio_base_url": drawio_base_url,
             "drawio_is_local": drawio_is_local,
+            "ai_request_timeout": ai_request_timeout,
         }
 
     @app.before_request

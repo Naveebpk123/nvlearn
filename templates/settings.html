@@ -495,6 +495,29 @@
                     </div>
 
                     <div class="form-control">
+                        <label for="ai-context-window">Context Window (tokens)</label>
+                        <input
+                            type="number"
+                            id="ai-context-window"
+                            class="form-input"
+                            min="2048"
+                            max="131072"
+                            step="512"
+                            value="{{ ai_context_window }}"
+                        >
+                        <div class="oai-preset-pills" id="contextWindowPresets" role="group" aria-label="Context Window presets">
+                            {% for ctx_opt in [4096, 8192, 16384, 32768, 65536] %}
+                            <button
+                                type="button"
+                                class="oai-preset-pill {{ 'active' if ai_context_window == ctx_opt else '' }}"
+                                data-tokens="{{ ctx_opt }}"
+                            >{{ '{:,}'.format(ctx_opt) }}</button>
+                            {% endfor %}
+                        </div>
+                        <span class="settings-hint">Maximum token budget for chat history and note context (2,048–131,072). Match or stay below your Ollama Context Length (4,096 default on &lt;24 GB VRAM) so system instructions aren't truncated.</span>
+                    </div>
+
+                    <div class="form-control">
                         <div class="instructions-label-row">
                             <label for="customAiInstructions">Custom Study Instructions</label>
                             <span id="customInstructionsCount" class="settings-hint">{{ custom_ai_instructions|length }}/500</span>

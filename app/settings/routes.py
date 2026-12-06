@@ -142,6 +142,8 @@ def settings():
         default_practice_count=current_user.default_practice_count or 10,
         ai_request_timeout=getattr(current_user, "ai_request_timeout", None)
         or current_app.config.get("AI_REQUEST_TIMEOUT", 180),
+        ai_context_window=getattr(current_user, "ai_context_window", None)
+        or current_app.config.get("MAX_CONTEXT_TOKENS", 6000),
         is_admin=bool(current_user.is_admin),
         smtp_email=config.smtp_email or "",
         has_smtp_password=bool(config.smtp_app_password_encrypted),
@@ -682,12 +684,13 @@ def remove_ai_role():
 @settings_bp.route("/save-ai-preferences", methods=["POST"])
 @login_required
 def save_ai_preferences():
-    """Save auto-metadata toggle, custom study instructions, practice count, and timeout."""
+    """Save auto-metadata toggle, custom study instructions, practice count, timeout, and context window."""
     data = request.get_json(silent=True) or {}
     auto_metadata = data.get("auto_metadata_enabled")
     custom_instructions = (data.get("custom_ai_instructions") or "").strip()[:500]
     practice_count = data.get("default_practice_count")
     raw_timeout = data.get("ai_request_timeout")
+    raw_context_window = data.get("ai_context_window")
 
     try:
         practice_count_int = int(practice_count)
@@ -713,17 +716,33 @@ def save_ai_preferences():
                 {"status": "error", "message": "AI response timeout must be between 15 and 600 seconds."}
             ), 400
 
+    if raw_context_window is None or raw_context_window == "":
+        context_window_int = current_app.config.get("MAX_CONTEXT_TOKENS", 6000)
+    else:
+        try:
+            context_window_int = int(raw_context_window)
+        except (TypeError, ValueError):
+            return jsonify(
+                {"status": "error", "message": "AI context window must be a whole number (2,048–131,072 tokens)."}
+            ), 400
+        if not (2048 <= context_window_int <= 131072):
+            return jsonify(
+                {"status": "error", "message": "AI context window must be between 2,048 and 131,072 tokens."}
+            ), 400
+
     try:
         current_user.auto_metadata_enabled = bool(auto_metadata)
         current_user.custom_ai_instructions = custom_instructions or None
         current_user.default_practice_count = practice_count_int
         current_user.ai_request_timeout = timeout_int
+        current_user.ai_context_window = context_window_int
         db.session.commit()
         return jsonify(
             {
                 "status": "success",
                 "message": "AI preferences saved.",
                 "ai_request_timeout": timeout_int,
+                "ai_context_window": context_window_int,
             }
         )
     except SQLAlchemyError as e:
