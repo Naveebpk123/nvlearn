@@ -2416,6 +2416,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Preferences elements
     const autoMetadataToggle = document.getElementById('autoMetadataToggle');
     const practiceCountControl = document.getElementById('practiceCountControl');
+    const aiRequestTimeoutInput = document.getElementById('ai-request-timeout');
     const customInstructions = document.getElementById('customAiInstructions');
     const customInstructionsCount = document.getElementById('customInstructionsCount');
     const saveAiPrefsBtn = document.getElementById('saveAiPrefsBtn');
@@ -2436,6 +2437,8 @@ document.addEventListener('DOMContentLoaded', () => {
     saveAiPrefsBtn?.addEventListener('click', async () => {
         const activeCountBtn = practiceCountControl?.querySelector('.segmented-btn.active');
         const practiceCount = activeCountBtn ? parseInt(activeCountBtn.dataset.count, 10) : 10;
+        const parsedTimeout = aiRequestTimeoutInput ? parseInt(aiRequestTimeoutInput.value, 10) : 180;
+        const timeoutPayload = Number.isNaN(parsedTimeout) ? 180 : parsedTimeout;
         try {
             const res = await fetch('/settings/save-ai-preferences', {
                 method: 'POST',
@@ -2444,12 +2447,16 @@ document.addEventListener('DOMContentLoaded', () => {
                     auto_metadata_enabled: Boolean(autoMetadataToggle?.checked),
                     custom_ai_instructions: customInstructions?.value || '',
                     default_practice_count: practiceCount,
+                    ai_request_timeout: timeoutPayload,
                 }),
             });
             const data = await res.json();
             if (!res.ok || data.status !== 'success') {
                 flash(data.message || 'Could not save AI preferences.', 'error');
                 return;
+            }
+            if (aiRequestTimeoutInput && typeof data.ai_request_timeout === 'number') {
+                aiRequestTimeoutInput.value = data.ai_request_timeout;
             }
             flash(data.message || 'AI preferences saved.', 'success');
         } catch (err) {

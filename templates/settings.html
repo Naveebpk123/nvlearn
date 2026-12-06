@@ -481,6 +481,20 @@
                     </div>
 
                     <div class="form-control">
+                        <label for="ai-request-timeout">AI Response Timeout (seconds)</label>
+                        <input
+                            type="number"
+                            id="ai-request-timeout"
+                            class="form-input"
+                            min="15"
+                            max="600"
+                            step="5"
+                            value="{{ ai_request_timeout }}"
+                        >
+                        <span class="settings-hint">How long NVLearn waits for an AI response before timing out (15–600s). Increase this to 180–300s when running local Ollama or reasoning models.</span>
+                    </div>
+
+                    <div class="form-control">
                         <div class="instructions-label-row">
                             <label for="customAiInstructions">Custom Study Instructions</label>
                             <span id="customInstructionsCount" class="settings-hint">{{ custom_ai_instructions|length }}/500</span>

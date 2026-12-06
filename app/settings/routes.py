@@ -140,6 +140,8 @@ def settings():
         auto_metadata_enabled=True if current_user.auto_metadata_enabled is None else current_user.auto_metadata_enabled,
         custom_ai_instructions=current_user.custom_ai_instructions or "",
         default_practice_count=current_user.default_practice_count or 10,
+        ai_request_timeout=getattr(current_user, "ai_request_timeout", None)
+        or current_app.config.get("AI_REQUEST_TIMEOUT", 180),
         is_admin=bool(current_user.is_admin),
         smtp_email=config.smtp_email or "",
         has_smtp_password=bool(config.smtp_app_password_encrypted),
@@ -680,11 +682,12 @@ def remove_ai_role():
 @settings_bp.route("/save-ai-preferences", methods=["POST"])
 @login_required
 def save_ai_preferences():
-    """Save auto-metadata toggle, custom study instructions, and practice count."""
+    """Save auto-metadata toggle, custom study instructions, practice count, and timeout."""
     data = request.get_json(silent=True) or {}
     auto_metadata = data.get("auto_metadata_enabled")
     custom_instructions = (data.get("custom_ai_instructions") or "").strip()[:500]
     practice_count = data.get("default_practice_count")
+    raw_timeout = data.get("ai_request_timeout")
 
     try:
         practice_count_int = int(practice_count)
@@ -696,13 +699,32 @@ def save_ai_preferences():
             {"status": "error", "message": "Default practice count must be 5, 10, or 15."}
         ), 400
 
+    if raw_timeout is None or raw_timeout == "":
+        timeout_int = current_app.config.get("AI_REQUEST_TIMEOUT", 180)
+    else:
+        try:
+            timeout_int = int(raw_timeout)
+        except (TypeError, ValueError):
+            return jsonify(
+                {"status": "error", "message": "AI response timeout must be a whole number (15–600 seconds)."}
+            ), 400
+        if not (15 <= timeout_int <= 600):
+            return jsonify(
+                {"status": "error", "message": "AI response timeout must be between 15 and 600 seconds."}
+            ), 400
+
     try:
         current_user.auto_metadata_enabled = bool(auto_metadata)
         current_user.custom_ai_instructions = custom_instructions or None
         current_user.default_practice_count = practice_count_int
+        current_user.ai_request_timeout = timeout_int
         db.session.commit()
         return jsonify(
-            {"status": "success", "message": "AI preferences saved."}
+            {
+                "status": "success",
+                "message": "AI preferences saved.",
+                "ai_request_timeout": timeout_int,
+            }
         )
     except SQLAlchemyError as e:
         db.session.rollback()

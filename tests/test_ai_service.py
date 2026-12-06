@@ -255,9 +255,9 @@ def test_openai_compatible_router_and_actions(app, monkeypatch):
 
     def fake_post(url, headers=None, json=None, timeout=None):
         json_body = json or {}
-        posted_payloads.append((url, headers, json_body))
-        # Simulate HTTP 422 rejection of response_format on first attempt for router
-        if "response_format" in json_body and len(posted_payloads) == 1:
+        posted_payloads.append((url, headers, json_body, timeout))
+        # Simulate HTTP 422 rejection whenever response_format is present for router calls
+        if "response_format" in json_body and "Respond ONLY" in json_body["messages"][0].get("content", ""):
             return FakeResp(422, {"error": "response_format unsupported"})
         if "Respond ONLY" in json_body["messages"][0].get("content", ""):
             content = '{"action": ["chat"], "content": ["hello world"]}'
@@ -294,8 +294,11 @@ def test_openai_compatible_router_and_actions(app, monkeypatch):
         )
         assert router_res == {"action": ["chat"], "content": ["hello world"]}
         assert posted_payloads[0][0] == "http://localhost:11434/v1/chat/completions"
-        assert "response_format" in posted_payloads[0][2]
-        assert "response_format" not in posted_payloads[1][2]
+        assert posted_payloads[0][2]["response_format"]["type"] == "json_schema"
+        assert posted_payloads[0][2]["response_format"]["json_schema"]["name"] == "nvlearn_response"
+        assert posted_payloads[1][2]["response_format"] == {"type": "json_object"}
+        assert "response_format" not in posted_payloads[2][2]
+        assert posted_payloads[0][3] == (10, 180)
 
         posted_payloads.clear()
         note_res = ai_service.ask_gemini("make note", "create_note", user=user)
@@ -307,3 +310,53 @@ def test_openai_compatible_router_and_actions(app, monkeypatch):
 
         html_out, md_out = ai_service.ask_gemini("summarize this", "note_action", user=user)
         assert isinstance(html_out, str) and isinstance(md_out, str) and len(md_out) > 0
+
+
+def test_user_ai_timeout_clamping_and_read_timeout_error(app, monkeypatch):
+    from types import SimpleNamespace
+    import requests as req_lib
+    import ai_service
+
+    with app.app_context():
+        assert ai_service._get_user_ai_timeout(SimpleNamespace(ai_request_timeout=None)) == 180
+        assert ai_service._get_user_ai_timeout(SimpleNamespace(ai_request_timeout=5)) == 15
+        assert ai_service._get_user_ai_timeout(SimpleNamespace(ai_request_timeout=999)) == 600
+        assert ai_service._get_user_ai_timeout(SimpleNamespace(ai_request_timeout=240)) == 240
+
+        seen_timeouts = []
+
+        def fake_post_timeout(url, headers=None, json=None, timeout=None):
+            seen_timeouts.append(timeout)
+            raise req_lib.exceptions.ReadTimeout("timed out reading response")
+
+        monkeypatch.setattr(ai_service.requests, "post", fake_post_timeout)
+
+        timeout_user = SimpleNamespace(
+            router_ai_provider="openai_compatible",
+            router_oai_base_url="http://localhost:11434/v1",
+            router_ai_model="llama3.2",
+            router_oai_key_encrypted=None,
+            note_ai_provider="openai_compatible",
+            note_oai_base_url="http://localhost:11434/v1",
+            note_ai_model="llama3.2",
+            note_oai_key_encrypted=None,
+            ai_request_timeout=240,
+            default_practice_count=10,
+            custom_ai_instructions="",
+        )
+
+        router_res = ai_service.ask_intent_router(
+            [{"role": "user", "contents": "hi"}],
+            chat_only=True,
+            user=timeout_user,
+        )
+        assert router_res["error"] is True
+        assert router_res["type"] == "timeout"
+        assert "Settings" in router_res["msg"]
+        assert "240s" in router_res["msg"]
+
+        note_res = ai_service.ask_gemini("hello", "summarize", user=timeout_user)
+        assert note_res["error"] is True
+        assert note_res["type"] == "timeout"
+        assert "Settings" in note_res["msg"]
+        assert seen_timeouts == [(10, 240), (10, 240)]

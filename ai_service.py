@@ -16,7 +16,7 @@ import time
 from zoneinfo import ZoneInfo
 
 import requests
-from flask import has_request_context
+from flask import current_app, has_request_context
 from flask_login import current_user
 from google import genai
 from google.genai import types
@@ -183,6 +183,7 @@ def ask_intent_router(contents, username="", chat_only=False, new_session=False,
             messages.append({"role": "assistant", "content": msg_content})
 
     provider = _get_role_provider(_resolve_user(user), "router")
+    timeout = _get_user_ai_timeout(user)
     if provider == "openai_compatible":
         base_url, oai_key = _get_role_openai_credentials(user, "router")
         model = _get_role_model(user, "router")
@@ -207,6 +208,7 @@ def ask_intent_router(contents, username="", chat_only=False, new_session=False,
                 model,
                 response_schema=router_json_schema,
                 max_tokens=4096,
+                timeout=timeout,
             )
             if not raw_content:
                 return ai_error(
@@ -223,6 +225,9 @@ def ask_intent_router(contents, username="", chat_only=False, new_session=False,
             if validation_error:
                 return validation_error
             return response_json
+        except requests.exceptions.Timeout:
+            logger.warning("[ask_intent_router] OpenAI-compatible router timed out after %ss.", timeout)
+            return ai_error("timeout", _timeout_error_message(timeout))
         except Exception as e:
             if is_rate_limit_error(e):
                 return ai_error(
@@ -308,6 +313,8 @@ def ask_intent_router(contents, username="", chat_only=False, new_session=False,
                 if selected_model == "auto" and is_rate_limit_error(e):
                     _record_gemini_rate_limit(key_fp, model, e)
                 continue
+        if last_err and isinstance(last_err, requests.exceptions.Timeout):
+            return ai_error("timeout", _timeout_error_message(timeout))
         if last_err and is_rate_limit_error(last_err):
             return ai_error(
                 "rate_limit",
@@ -336,23 +343,23 @@ def ask_intent_router(contents, username="", chat_only=False, new_session=False,
         "Content-Type": "application/json",
     }
     payload = {
-    "messages": messages,
-    "max_tokens": 4096,
-    "response_format": {
-        "type": "json_schema",
-        "json_schema": {
-            "type": "object",
-            "properties": {
-                "action": {"type": "array", "items": {"type": "string"}},
-                "content": {"type": "array", "items": {"type": "string"}},
+        "messages": messages,
+        "max_tokens": 4096,
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "array", "items": {"type": "string"}},
+                    "content": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["action", "content"],
             },
-            "required": ["action", "content"],
         },
-    },
-}
+    }
 
     try:
-        response = requests.post(url, headers=headers, json=payload)
+        response = requests.post(url, headers=headers, json=payload, timeout=(10, timeout))
 
         if response.status_code == 429:
             return ai_error(
@@ -385,10 +392,13 @@ def ask_intent_router(contents, username="", chat_only=False, new_session=False,
             return validation_error
         prompt_used = None
         if system_prompt == SYSTEM_PROMPT:
-            prompt_used = 'wrong' 
+            prompt_used = 'wrong'
         print(response_json, prompt_used)
         return response_json
 
+    except requests.exceptions.Timeout:
+        logger.warning("[ask_intent_router] Cloudflare router timed out after %ss.", timeout)
+        return ai_error("timeout", _timeout_error_message(timeout))
     except Exception as e:
         if is_rate_limit_error(e):
             logger.warning("[ask_intent_router] Rate limit hit: %s", e)
@@ -590,6 +600,31 @@ def _get_role_model(user=None, role="note") -> str:
     return ""
 
 
+def _get_user_ai_timeout(user=None) -> int:
+    """Return the clamped AI request timeout (15..600s) from user override or app config."""
+    resolved = _resolve_user(user)
+    raw = getattr(resolved, "ai_request_timeout", None) if resolved is not None else None
+    if raw is None:
+        try:
+            raw = current_app.config.get("AI_REQUEST_TIMEOUT", 180)
+        except RuntimeError:
+            raw = 180
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        val = 180
+    return max(15, min(600, val))
+
+
+def _timeout_error_message(timeout: int) -> str:
+    """Build a clear user-facing timeout message."""
+    return (
+        f"The AI model took longer than {timeout}s to respond. "
+        "If using a local model (such as Ollama), it may still be loading into memory—"
+        "try again or increase AI Response Timeout in Settings."
+    )
+
+
 def _get_role_gemini_session(user=None, role="note"):
     """Return (genai.Client, key_fp) for the given role, or (None, None) if unconfigured."""
     resolved = _resolve_user(user)
@@ -600,7 +635,15 @@ def _get_role_gemini_session(user=None, role="note"):
             personal_key = decrypt_secret(encrypted)
             if personal_key:
                 key_fp = hashlib.sha256(personal_key.encode("utf-8")).hexdigest()[:16]
-                return genai.Client(api_key=personal_key), key_fp
+                timeout_ms = _get_user_ai_timeout(resolved) * 1000
+                try:
+                    client = genai.Client(
+                        api_key=personal_key,
+                        http_options=types.HttpOptions(timeout=timeout_ms),
+                    )
+                except (TypeError, AttributeError):
+                    client = genai.Client(api_key=personal_key)
+                return client, key_fp
         except Exception as e:
             logger.warning("[ai_service] Failed to decrypt %s Gemini key: %s", role, e)
     return None, None
@@ -832,7 +875,14 @@ def user_has_role_configured(user, role="note") -> bool:
     return bool(getattr(user, f"{prefix}_gemini_key_encrypted", None))
 
 
-def _ask_cloudflare(prompt_or_messages, account_id, api_token, model, system_instruction=None):
+def _ask_cloudflare(
+    prompt_or_messages,
+    account_id,
+    api_token,
+    model,
+    system_instruction=None,
+    timeout: int = 180,
+):
     """Send a chat completion request to Cloudflare Workers AI for the exact configured model."""
     if not account_id or not api_token or not model:
         return None
@@ -859,7 +909,7 @@ def _ask_cloudflare(prompt_or_messages, account_id, api_token, model, system_ins
             url,
             headers=headers,
             json={"messages": messages, "max_tokens": 4096},
-            timeout=45,
+            timeout=(10, timeout),
         )
         if res.status_code != 200:
             logger.warning(
@@ -873,12 +923,22 @@ def _ask_cloudflare(prompt_or_messages, account_id, api_token, model, system_ins
         if not text and isinstance(result.get("choices"), list) and result["choices"]:
             text = (result["choices"][0].get("message") or {}).get("content")
         return text or None
+    except requests.exceptions.Timeout:
+        raise
     except Exception as e:
         logger.warning("[_ask_cloudflare] Model '%s' failed: %s", model, e)
         return None
 
 
-def _run_cloudflare_for_action(question, action, account_id, api_token, model, count=None):
+def _run_cloudflare_for_action(
+    question,
+    action,
+    account_id,
+    api_token,
+    model,
+    count=None,
+    timeout: int = 180,
+):
     """Execute an ask_gemini action via Cloudflare Workers AI and format the response."""
     prompt_map = {
         "create_note": NOTE_CREATION_PROMPT,
@@ -905,6 +965,7 @@ def _run_cloudflare_for_action(question, action, account_id, api_token, model, c
         api_token,
         model=model,
         system_instruction=prompt_prefix,
+        timeout=timeout,
     )
     if not text:
         return None
@@ -936,6 +997,7 @@ def _ask_openai_compatible(
     response_schema=None,
     json_mode: bool = False,
     max_tokens: int = 4096,
+    timeout: int = 180,
 ):
     """Send a chat completion request to an OpenAI-compatible /chat/completions endpoint."""
     clean_url = (base_url or "").strip().rstrip("/")
@@ -952,22 +1014,28 @@ def _ask_openai_compatible(
         "max_tokens": max_tokens,
     }
     if response_schema is not None:
+        if isinstance(response_schema, dict) and "schema" in response_schema:
+            json_schema_obj = response_schema
+        else:
+            json_schema_obj = {"name": "nvlearn_response", "schema": response_schema}
         payload["response_format"] = {
             "type": "json_schema",
-            "json_schema": {
-                "name": "response",
-                "strict": True,
-                "schema": response_schema,
-            },
+            "json_schema": json_schema_obj,
         }
     elif json_mode:
         payload["response_format"] = {"type": "json_object"}
 
     url = f"{clean_url}/chat/completions"
-    res = requests.post(url, headers=headers, json=payload, timeout=45)
+    res = requests.post(url, headers=headers, json=payload, timeout=(10, timeout))
+    if res.status_code in (400, 422) and payload.get("response_format", {}).get("type") == "json_schema":
+        fallback_payload = {
+            **payload,
+            "response_format": {"type": "json_object"},
+        }
+        res = requests.post(url, headers=headers, json=fallback_payload, timeout=(10, timeout))
     if res.status_code in (400, 422) and "response_format" in payload:
         retry_payload = {k: v for k, v in payload.items() if k != "response_format"}
-        res = requests.post(url, headers=headers, json=retry_payload, timeout=45)
+        res = requests.post(url, headers=headers, json=retry_payload, timeout=(10, timeout))
 
     if res.status_code == 429:
         raise RuntimeError(f"429 rate limit exceeded: {res.text[:200]}")
@@ -989,6 +1057,7 @@ def _run_openai_compatible_for_action(
     api_key: str,
     model: str,
     count=None,
+    timeout: int = 180,
 ):
     """Execute an ask_gemini action via an OpenAI-compatible endpoint and format the response."""
     prompt_map = {
@@ -1022,6 +1091,7 @@ def _run_openai_compatible_for_action(
         model=model,
         json_mode=(action in json_actions),
         max_tokens=4096,
+        timeout=timeout,
     )
     if not text:
         return None
@@ -1061,6 +1131,7 @@ def ask_gemini(question, action, user=None, count=None, role="note"):
         effective_count = getattr(resolved_user, "default_practice_count", None) or 10
 
     provider = _get_role_provider(resolved_user, role)
+    timeout = _get_user_ai_timeout(resolved_user)
 
     if action == "detect_regions" and provider != "gemini":
         raise MissingAPIKeyError(
@@ -1085,9 +1156,13 @@ def ask_gemini(question, action, user=None, count=None, role="note"):
                 oai_key,
                 model,
                 count=effective_count,
+                timeout=timeout,
             )
             if oai_result is not None:
                 return oai_result
+        except requests.exceptions.Timeout:
+            logger.warning("[ask_gemini] OpenAI-compatible call timed out after %ss for action='%s'.", timeout, action)
+            return ai_error("timeout", _timeout_error_message(timeout))
         except Exception as e:
             if is_rate_limit_error(e):
                 return {
@@ -1115,11 +1190,21 @@ def ask_gemini(question, action, user=None, count=None, role="note"):
             )
             raise MissingAPIKeyError(msg)
         cf_model = _get_role_model(resolved_user, role)
-        cf_result = _run_cloudflare_for_action(
-            question, action, cf_account_id, cf_api_token, model=cf_model, count=effective_count
-        )
-        if cf_result is not None:
-            return cf_result
+        try:
+            cf_result = _run_cloudflare_for_action(
+                question,
+                action,
+                cf_account_id,
+                cf_api_token,
+                model=cf_model,
+                count=effective_count,
+                timeout=timeout,
+            )
+            if cf_result is not None:
+                return cf_result
+        except requests.exceptions.Timeout:
+            logger.warning("[ask_gemini] Cloudflare call timed out after %ss for action='%s'.", timeout, action)
+            return ai_error("timeout", _timeout_error_message(timeout))
         return {
             "error": True,
             "type": "api_error",
@@ -1295,6 +1380,9 @@ def ask_gemini(question, action, user=None, count=None, role="note"):
             if selected_model == "auto" and is_rate_limit_error(e):
                 _record_gemini_rate_limit(key_fp, model, e)
             continue
+
+    if last_error and isinstance(last_error, requests.exceptions.Timeout):
+        return ai_error("timeout", _timeout_error_message(timeout))
 
     if last_error and is_rate_limit_error(last_error):
         return {

@@ -303,3 +303,34 @@ def test_settings_openai_compatible_fetch_save_test_remove(
     assert user.note_oai_base_url is None
     assert user.note_ai_model is None
     assert user.note_oai_key_encrypted is None
+
+
+def test_settings_ai_response_timeout_save_and_validation(logged_in_client, db, user):
+    page_resp = logged_in_client.get("/settings/")
+    assert page_resp.status_code == 200
+    assert b'id="ai-request-timeout"' in page_resp.data
+
+    bad_resp = logged_in_client.post(
+        "/settings/save-ai-preferences",
+        json={
+            "auto_metadata_enabled": True,
+            "custom_ai_instructions": "",
+            "default_practice_count": 10,
+            "ai_request_timeout": 5,
+        },
+    )
+    assert bad_resp.status_code == 400
+
+    ok_resp = logged_in_client.post(
+        "/settings/save-ai-preferences",
+        json={
+            "auto_metadata_enabled": True,
+            "custom_ai_instructions": "",
+            "default_practice_count": 10,
+            "ai_request_timeout": 300,
+        },
+    )
+    assert ok_resp.status_code == 200
+    assert ok_resp.get_json()["ai_request_timeout"] == 300
+    db.session.refresh(user)
+    assert user.ai_request_timeout == 300
