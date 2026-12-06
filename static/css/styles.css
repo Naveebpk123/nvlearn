@@ -3468,6 +3468,53 @@ html.dark {
     gap: 2px;
 }
 
+.model-select-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.model-select-row .form-input {
+    flex: 1;
+    min-width: 0;
+}
+
+.model-select-row .button {
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.oai-preset-pills {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 6px;
+}
+
+.oai-preset-pill {
+    background-color: var(--bg-card);
+    color: var(--text-muted);
+    border: 1px solid var(--border-color);
+    border-radius: 9999px;
+    padding: 3px 10px;
+    font-size: 0.78rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+
+.oai-preset-pill:hover,
+.oai-preset-pill.active {
+    color: var(--accent-primary, #6366f1);
+    border-color: var(--accent-primary, #6366f1);
+    background-color: rgba(99, 102, 241, 0.08);
+}
+
+.custom-model-input {
+    margin-top: 8px;
+}
+
 .settings-toggle-text label {
     font-weight: 600;
     font-size: 0.9rem;

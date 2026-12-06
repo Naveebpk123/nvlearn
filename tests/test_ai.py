@@ -226,3 +226,80 @@ def test_ai_response_returns_400_json_when_missing_api_key(logged_in_client):
     data = resp.get_json()
     assert data["status"] == "error"
     assert data["redirect"] == "/settings#ai"
+
+
+def test_settings_openai_compatible_fetch_save_test_remove(
+    logged_in_client, db, user, monkeypatch
+):
+    from types import SimpleNamespace
+    import requests as req_lib
+
+    page_resp = logged_in_client.get("/settings/")
+    assert page_resp.status_code == 200
+    assert b"OpenAI-Compatible" in page_resp.data
+    assert b"noteOaiBaseUrlInput" in page_resp.data
+
+    def fake_get(url, headers=None, timeout=None):
+        assert url == "http://localhost:11434/v1/models"
+        return SimpleNamespace(
+            status_code=200,
+            raise_for_status=lambda: None,
+            json=lambda: {"data": [{"id": "llama3.2"}, {"id": "qwen2.5:14b"}]},
+        )
+
+    monkeypatch.setattr(req_lib, "get", fake_get)
+
+    fetch_resp = logged_in_client.post(
+        "/settings/fetch-role-models",
+        json={
+            "role": "note",
+            "provider": "openai_compatible",
+            "base_url": "http://localhost:11434/v1",
+        },
+    )
+    assert fetch_resp.status_code == 200
+    fetch_data = fetch_resp.get_json()
+    assert fetch_data["ok"] is True
+    assert [m["id"] for m in fetch_data["models"]] == ["llama3.2", "qwen2.5:14b"]
+
+    save_resp = logged_in_client.post(
+        "/settings/save-ai-role",
+        json={
+            "role": "note",
+            "provider": "openai_compatible",
+            "oai_base_url": "http://localhost:11434/v1/",
+            "model": "llama3.2",
+            "oai_api_key": "",
+        },
+    )
+    assert save_resp.status_code == 200
+    save_data = save_resp.get_json()
+    assert save_data["status"] == "success"
+    assert save_data["model"] == "llama3.2"
+
+    db.session.refresh(user)
+    assert user.note_ai_provider == "openai_compatible"
+    assert user.note_oai_base_url == "http://localhost:11434/v1"
+    assert user.note_ai_model == "llama3.2"
+    assert user.note_oai_key_encrypted is None
+
+    monkeypatch.setattr(
+        "ai_service._ask_openai_compatible",
+        lambda *args, **kwargs: "OK",
+    )
+    test_resp = logged_in_client.post(
+        "/settings/test-ai-role",
+        json={"role": "note", "provider": "openai_compatible"},
+    )
+    assert test_resp.status_code == 200
+    assert test_resp.get_json()["status"] == "success"
+
+    remove_resp = logged_in_client.post(
+        "/settings/remove-ai-role",
+        json={"role": "note"},
+    )
+    assert remove_resp.status_code == 200
+    db.session.refresh(user)
+    assert user.note_oai_base_url is None
+    assert user.note_ai_model is None
+    assert user.note_oai_key_encrypted is None

@@ -2071,12 +2071,28 @@ document.addEventListener('DOMContentLoaded', () => {
         const prefix = role === 'router' ? 'router' : 'note';
         const capPrefix = role === 'router' ? 'Router' : 'Note';
 
+        const subcard = tabAi.querySelector(`.settings-subcard[data-role="${role}"]`);
         const providerSelect = document.getElementById(`${prefix}ProviderSelect`);
         const geminiFields = document.getElementById(`${prefix}GeminiFields`);
         const cloudflareFields = document.getElementById(`${prefix}CloudflareFields`);
+        const openAiFields = document.getElementById(`${prefix}OpenAiFields`);
+
         const geminiInput = document.getElementById(`${prefix}GeminiKeyInput`);
+        const geminiModelSelect = document.getElementById(`${prefix}GeminiModelSelect`);
+        const geminiFetchBtn = document.getElementById(`${prefix}GeminiFetchModelsBtn`);
+        const geminiCustomInput = document.getElementById(`${prefix}GeminiCustomModelInput`);
+
         const cfAccountInput = document.getElementById(`${prefix}CfAccountIdInput`);
         const cfTokenInput = document.getElementById(`${prefix}CfApiTokenInput`);
+        const cfModelSelect = document.getElementById(`${prefix}CfModelSelect`);
+        const cfCustomInput = document.getElementById(`${prefix}CfCustomModelInput`);
+
+        const oaiUrlInput = document.getElementById(`${prefix}OaiBaseUrlInput`);
+        const oaiKeyInput = document.getElementById(`${prefix}OaiApiKeyInput`);
+        const oaiModelSelect = document.getElementById(`${prefix}OaiModelSelect`);
+        const oaiFetchBtn = document.getElementById(`${prefix}OaiFetchModelsBtn`);
+        const oaiCustomInput = document.getElementById(`${prefix}OaiCustomModelInput`);
+
         const statusBadge = document.getElementById(`${prefix}StatusBadge`);
         const saveBtn = document.getElementById(`save${capPrefix}AiBtn`);
         const testBtn = document.getElementById(`test${capPrefix}AiBtn`);
@@ -2084,37 +2100,187 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (!providerSelect) return;
 
+        function wireCustomModelToggle(selectEl, customEl) {
+            if (!selectEl || !customEl) return;
+            const sync = () => {
+                const isCustom = selectEl.value === '__custom__';
+                customEl.classList.toggle('hidden', !isCustom);
+            };
+            selectEl.addEventListener('change', sync);
+            sync();
+        }
+
+        wireCustomModelToggle(geminiModelSelect, geminiCustomInput);
+        wireCustomModelToggle(cfModelSelect, cfCustomInput);
+        wireCustomModelToggle(oaiModelSelect, oaiCustomInput);
+
+        function getSelectedModel(provider) {
+            if (provider === 'gemini') {
+                if (geminiModelSelect?.value === '__custom__') {
+                    return (geminiCustomInput?.value || '').trim();
+                }
+                return (geminiModelSelect?.value || 'auto').trim() || 'auto';
+            }
+            if (provider === 'cloudflare') {
+                if (cfModelSelect?.value === '__custom__') {
+                    return (cfCustomInput?.value || '').trim();
+                }
+                return (cfModelSelect?.value || '').trim();
+            }
+            if (oaiModelSelect?.value === '__custom__') {
+                return (oaiCustomInput?.value || '').trim();
+            }
+            return (oaiModelSelect?.value || '').trim();
+        }
+
+        function ensureModelOption(selectEl, customEl, modelId) {
+            if (!selectEl || !modelId) return;
+            const existing = Array.from(selectEl.options).find(opt => opt.value === modelId);
+            if (!existing) {
+                const opt = document.createElement('option');
+                opt.value = modelId;
+                opt.textContent = modelId;
+                const customOpt = selectEl.querySelector('option[value="__custom__"]');
+                if (customOpt) {
+                    selectEl.insertBefore(opt, customOpt);
+                } else {
+                    selectEl.appendChild(opt);
+                }
+            }
+            selectEl.value = modelId;
+            if (customEl) {
+                customEl.value = '';
+                customEl.classList.add('hidden');
+            }
+        }
+
         function syncProviderFields() {
-            const isCloudflare = providerSelect.value === 'cloudflare';
-            geminiFields?.classList.toggle('hidden', isCloudflare);
-            cloudflareFields?.classList.toggle('hidden', !isCloudflare);
+            const p = providerSelect.value;
+            geminiFields?.classList.toggle('hidden', p !== 'gemini');
+            cloudflareFields?.classList.toggle('hidden', p !== 'cloudflare');
+            openAiFields?.classList.toggle('hidden', p !== 'openai_compatible');
         }
 
         providerSelect.addEventListener('change', syncProviderFields);
         syncProviderFields();
 
-        saveBtn?.addEventListener('click', async () => {
+        // Preset pills for OpenAI-Compatible Base URL
+        subcard?.querySelectorAll('.oai-preset-pill').forEach(pill => {
+            pill.addEventListener('click', () => {
+                const url = pill.dataset.url || '';
+                if (oaiUrlInput) oaiUrlInput.value = url;
+                subcard.querySelectorAll('.oai-preset-pill').forEach(p => {
+                    p.classList.toggle('active', p === pill);
+                });
+            });
+        });
+
+        async function handleFetchModels(provider, btnEl, selectEl, customEl) {
+            if (!btnEl || !selectEl) return;
+            const originalText = btnEl.textContent;
+            btnEl.disabled = true;
+            btnEl.textContent = 'Fetching...';
+            const prevValue = getSelectedModel(provider);
+
+            try {
+                const payload = { role, provider };
+                if (provider === 'gemini') {
+                    payload.api_key = (geminiInput?.value || '').trim();
+                } else {
+                    payload.base_url = (oaiUrlInput?.value || '').trim();
+                    payload.api_key = (oaiKeyInput?.value || '').trim();
+                }
+                const res = await fetch('/settings/fetch-role-models', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                });
+                const data = await res.json();
+                if (!res.ok || !data.ok) {
+                    flash(data.error || data.message || 'Could not fetch models.', 'error');
+                    return;
+                }
+                const models = Array.isArray(data.models) ? data.models : [];
+                selectEl.innerHTML = '';
+
+                if (provider === 'gemini') {
+                    const autoOpt = document.createElement('option');
+                    autoOpt.value = 'auto';
+                    autoOpt.textContent = 'Auto (Best Available / Quota-Aware)';
+                    selectEl.appendChild(autoOpt);
+                }
+
+                models.forEach(item => {
+                    const opt = document.createElement('option');
+                    opt.value = item.id;
+                    opt.textContent = item.label || item.id;
+                    selectEl.appendChild(opt);
+                });
+
+                const customOpt = document.createElement('option');
+                customOpt.value = '__custom__';
+                customOpt.textContent = 'Enter custom model ID...';
+                selectEl.appendChild(customOpt);
+
+                if (prevValue && prevValue !== '__custom__') {
+                    ensureModelOption(selectEl, customEl, prevValue);
+                } else if (provider === 'gemini') {
+                    selectEl.value = 'auto';
+                } else if (models.length > 0) {
+                    selectEl.value = models[0].id;
+                }
+                customEl?.classList.toggle('hidden', selectEl.value !== '__custom__');
+                flash(`Loaded ${models.length} model${models.length === 1 ? '' : 's'}.`, 'success');
+            } catch (err) {
+                console.error(`[settings/ai] fetch models ${role}/${provider} error:`, err);
+                flash('Could not fetch models.', 'error');
+            } finally {
+                btnEl.disabled = false;
+                btnEl.textContent = originalText;
+            }
+        }
+
+        geminiFetchBtn?.addEventListener('click', () =>
+            handleFetchModels('gemini', geminiFetchBtn, geminiModelSelect, geminiCustomInput)
+        );
+        oaiFetchBtn?.addEventListener('click', () =>
+            handleFetchModels('openai_compatible', oaiFetchBtn, oaiModelSelect, oaiCustomInput)
+        );
+
+        function buildRolePayload() {
             const provider = providerSelect.value;
+            return {
+                role,
+                provider,
+                model: getSelectedModel(provider),
+                gemini_api_key: (geminiInput?.value || '').trim(),
+                cf_account_id: (cfAccountInput?.value || '').trim(),
+                cf_api_token: (cfTokenInput?.value || '').trim(),
+                oai_base_url: (oaiUrlInput?.value || '').trim(),
+                oai_api_key: (oaiKeyInput?.value || '').trim(),
+            };
+        }
+
+        saveBtn?.addEventListener('click', async () => {
+            const payload = buildRolePayload();
+            const provider = payload.provider;
             try {
                 const res = await fetch('/settings/save-ai-role', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        role,
-                        provider,
-                        gemini_api_key: (geminiInput?.value || '').trim(),
-                        cf_account_id: (cfAccountInput?.value || '').trim(),
-                        cf_api_token: (cfTokenInput?.value || '').trim(),
-                    }),
+                    body: JSON.stringify(payload),
                 });
                 const data = await res.json();
                 if (!res.ok || data.status !== 'success') {
                     flash(data.message || 'Could not save AI settings.', 'error');
                     return;
                 }
-                if (provider === 'gemini' && geminiInput) {
-                    geminiInput.value = '';
-                    if (data.mask) geminiInput.placeholder = data.mask;
+                if (provider === 'gemini') {
+                    if (geminiInput) {
+                        geminiInput.value = '';
+                        if (data.mask) geminiInput.placeholder = data.mask;
+                    }
+                    if (data.model) ensureModelOption(geminiModelSelect, geminiCustomInput, data.model);
                 } else if (provider === 'cloudflare') {
                     if (cfAccountInput) {
                         cfAccountInput.value = '';
@@ -2124,9 +2290,23 @@ document.addEventListener('DOMContentLoaded', () => {
                         cfTokenInput.value = '';
                         cfTokenInput.placeholder = '••••••••••••';
                     }
+                    if (data.model) ensureModelOption(cfModelSelect, cfCustomInput, data.model);
+                } else if (provider === 'openai_compatible') {
+                    if (oaiKeyInput) {
+                        oaiKeyInput.value = '';
+                        if (data.mask) oaiKeyInput.placeholder = data.mask;
+                    }
+                    if (data.model) ensureModelOption(oaiModelSelect, oaiCustomInput, data.model);
                 }
+
                 if (statusBadge) {
-                    statusBadge.textContent = provider === 'cloudflare' ? 'Cloudflare configured' : 'Gemini configured';
+                    if (provider === 'cloudflare') {
+                        statusBadge.textContent = 'Cloudflare configured';
+                    } else if (provider === 'openai_compatible') {
+                        statusBadge.textContent = 'OpenAI-Compatible configured';
+                    } else {
+                        statusBadge.textContent = 'Gemini configured';
+                    }
                     statusBadge.classList.add('active-key');
                 }
                 removeBtn?.classList.remove('hidden');
@@ -2145,13 +2325,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const res = await fetch('/settings/test-ai-role', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        role,
-                        provider: providerSelect.value,
-                        gemini_api_key: (geminiInput?.value || '').trim(),
-                        cf_account_id: (cfAccountInput?.value || '').trim(),
-                        cf_api_token: (cfTokenInput?.value || '').trim(),
-                    }),
+                    body: JSON.stringify(buildRolePayload()),
                 });
                 const data = await res.json();
                 if (!res.ok || data.status !== 'success') {
@@ -2184,6 +2358,11 @@ document.addEventListener('DOMContentLoaded', () => {
                     geminiInput.value = '';
                     geminiInput.placeholder = 'AIzaSy...';
                 }
+                if (geminiModelSelect) geminiModelSelect.value = 'auto';
+                if (geminiCustomInput) {
+                    geminiCustomInput.value = '';
+                    geminiCustomInput.classList.add('hidden');
+                }
                 if (cfAccountInput) {
                     cfAccountInput.value = '';
                     cfAccountInput.placeholder = '32-character Cloudflare Account ID';
@@ -2192,6 +2371,30 @@ document.addEventListener('DOMContentLoaded', () => {
                     cfTokenInput.value = '';
                     cfTokenInput.placeholder = 'Cloudflare API Token';
                 }
+                if (cfModelSelect) {
+                    cfModelSelect.value = role === 'router'
+                        ? '@cf/zai-org/glm-4.7-flash'
+                        : '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+                }
+                if (cfCustomInput) {
+                    cfCustomInput.value = '';
+                    cfCustomInput.classList.add('hidden');
+                }
+                if (oaiUrlInput) oaiUrlInput.value = '';
+                if (oaiKeyInput) {
+                    oaiKeyInput.value = '';
+                    oaiKeyInput.placeholder = 'Leave blank for local Ollama / LM Studio';
+                }
+                if (oaiModelSelect) {
+                    oaiModelSelect.innerHTML =
+                        '<option value="">-- Fetch or enter custom model --</option>' +
+                        '<option value="__custom__">Enter custom model ID...</option>';
+                }
+                if (oaiCustomInput) {
+                    oaiCustomInput.value = '';
+                    oaiCustomInput.classList.add('hidden');
+                }
+                subcard?.querySelectorAll('.oai-preset-pill').forEach(p => p.classList.remove('active'));
                 if (statusBadge) {
                     statusBadge.textContent = 'Not configured';
                     statusBadge.classList.remove('active-key');

@@ -183,6 +183,58 @@ def ask_intent_router(contents, username="", chat_only=False, new_session=False,
             messages.append({"role": "assistant", "content": msg_content})
 
     provider = _get_role_provider(_resolve_user(user), "router")
+    if provider == "openai_compatible":
+        base_url, oai_key = _get_role_openai_credentials(user, "router")
+        model = _get_role_model(user, "router")
+        if not (base_url and model):
+            raise MissingAPIKeyError(
+                "Intent Router API key is not configured. Please configure it in Settings → AI & API Key."
+            )
+        router_json_schema = {
+            "type": "object",
+            "properties": {
+                "action": {"type": "array", "items": {"type": "string"}},
+                "content": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["action", "content"],
+            "additionalProperties": False,
+        }
+        try:
+            raw_content = _ask_openai_compatible(
+                messages,
+                base_url,
+                oai_key,
+                model,
+                response_schema=router_json_schema,
+                max_tokens=4096,
+            )
+            if not raw_content:
+                return ai_error(
+                    "api_error",
+                    "NVLearn AI is currently experiencing some issues. Please try again shortly.",
+                )
+            response_json = parse_json_object(
+                raw_content,
+                "NVLearn AI is currently experiencing some errors. Please try again.",
+            )
+            if is_ai_error(response_json):
+                return response_json
+            validation_error = validate_router_response(response_json)
+            if validation_error:
+                return validation_error
+            return response_json
+        except Exception as e:
+            if is_rate_limit_error(e):
+                return ai_error(
+                    "rate_limit",
+                    "NVLearn AI is receiving too many requests right now. Please wait a few minutes before trying again.",
+                )
+            logger.exception("[ask_intent_router] OpenAI-compatible router error: %s", e)
+            return ai_error(
+                "api_error",
+                "NVLearn AI is currently experiencing some issues. Please try again shortly.",
+            )
+
     if provider == "gemini":
         client, key_fp = _get_role_gemini_session(user, "router")
         if client is None:
@@ -213,7 +265,12 @@ def ask_intent_router(contents, username="", chat_only=False, new_session=False,
         )
         last_err = None
         last_validation_err = None
-        router_models = _get_ordered_gemini_models(client, key_fp, prefer_lite=True)
+        selected_model = _get_role_model(user, "router")
+        router_models = (
+            _get_ordered_gemini_models(client, key_fp, prefer_lite=True)
+            if selected_model == "auto"
+            else [selected_model]
+        )
         for model in router_models:
             try:
                 res = client.models.generate_content(
@@ -248,7 +305,7 @@ def ask_intent_router(contents, username="", chat_only=False, new_session=False,
             except Exception as e:
                 last_err = e
                 logger.warning("[ask_intent_router] Gemini router '%s' failed: %s", model, e)
-                if is_rate_limit_error(e):
+                if selected_model == "auto" and is_rate_limit_error(e):
                     _record_gemini_rate_limit(key_fp, model, e)
                 continue
         if last_err and is_rate_limit_error(last_err):
@@ -269,9 +326,10 @@ def ask_intent_router(contents, username="", chat_only=False, new_session=False,
             "Intent Router API key is not configured. Please configure it in Settings → AI & API Key."
         )
 
+    cf_router_model = _get_role_model(user, "router")
     url = (
         f"https://api.cloudflare.com/client/v4/accounts/"
-        f"{cf_account_id}/ai/run/@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+        f"{cf_account_id}/ai/run/{cf_router_model}"
     )
     headers = {
         "Authorization": f"Bearer {cf_api_token}",
@@ -486,13 +544,50 @@ def _resolve_user(user=None):
 
 
 def _get_role_provider(user=None, role="note"):
-    """Return the selected provider ('gemini' or 'cloudflare') for the given role."""
+    """Return the selected provider ('gemini', 'cloudflare', or 'openai_compatible') for the given role."""
     resolved = _resolve_user(user)
     if role == "router":
         provider = getattr(resolved, "router_ai_provider", None) if resolved else None
     else:
         provider = getattr(resolved, "note_ai_provider", None) if resolved else None
-    return provider if provider in {"gemini", "cloudflare"} else "gemini"
+    return provider if provider in {"gemini", "cloudflare", "openai_compatible"} else "gemini"
+
+
+def _get_role_openai_credentials(user=None, role="note"):
+    """Return (base_url, api_key) for an OpenAI-compatible role configuration."""
+    resolved = _resolve_user(user)
+    if not resolved:
+        return "", ""
+    url_attr = "router_oai_base_url" if role == "router" else "note_oai_base_url"
+    key_attr = "router_oai_key_encrypted" if role == "router" else "note_oai_key_encrypted"
+    base_url = (getattr(resolved, url_attr, None) or "").strip().rstrip("/")
+    api_key = ""
+    encrypted = getattr(resolved, key_attr, None)
+    if encrypted:
+        try:
+            api_key = decrypt_secret(encrypted) or ""
+        except Exception as e:
+            logger.warning("[ai_service] Failed to decrypt %s OpenAI-compatible key: %s", role, e)
+    return base_url, api_key
+
+
+def _get_role_model(user=None, role="note") -> str:
+    """Return the configured model for the given role, or provider-specific default."""
+    resolved = _resolve_user(user)
+    attr = "router_ai_model" if role == "router" else "note_ai_model"
+    raw = (getattr(resolved, attr, None) or "").strip() if resolved else ""
+    if raw:
+        return raw
+    provider = _get_role_provider(resolved, role)
+    if provider == "gemini":
+        return "auto"
+    if provider == "cloudflare":
+        return (
+            "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+            if role == "router"
+            else "@cf/zai-org/glm-4.7-flash"
+        )
+    return ""
 
 
 def _get_role_gemini_session(user=None, role="note"):
@@ -655,22 +750,91 @@ def _get_role_cloudflare_credentials(user=None, role="note"):
     return None, None
 
 
+_CF_PRESET_MODELS = [
+    "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "@cf/zai-org/glm-4.7-flash",
+    "@cf/openai/gpt-oss-20b",
+    "@cf/qwen/qwen2.5-72b-instruct",
+    "@cf/meta/llama-3.1-8b-instruct-fast",
+]
+_OAI_EXCLUDED_MODEL_TAGS = ("embed", "whisper", "tts", "dall-e", "moderation", "rerank")
+
+
+def fetch_provider_models(
+    provider: str,
+    *,
+    api_key: str = "",
+    account_id: str = "",
+    base_url: str = "",
+) -> list[dict]:
+    """Fetch or list available chat models for the given provider."""
+    if provider == "gemini":
+        if not api_key.strip():
+            raise ValueError("Please enter or save a Gemini API key first.")
+        key_clean = api_key.strip()
+        key_fp = hashlib.sha256(key_clean.encode("utf-8")).hexdigest()[:16]
+        client = genai.Client(api_key=key_clean)
+        discovered = _discover_gemini_models(client, key_fp)
+        return [
+            {"id": "auto", "label": "Auto (Quota Rolling — Recommended)"},
+            *[{"id": m, "label": m} for m in discovered],
+        ]
+
+    if provider == "openai_compatible":
+        clean_url = base_url.strip().rstrip("/")
+        if not clean_url:
+            raise ValueError("Base URL is required to fetch OpenAI-compatible models.")
+        headers = {}
+        if api_key.strip():
+            headers["Authorization"] = f"Bearer {api_key.strip()}"
+        res = requests.get(f"{clean_url}/models", headers=headers, timeout=10)
+        res.raise_for_status()
+        payload = res.json()
+        raw_items = payload.get("data", []) if isinstance(payload, dict) else []
+        model_ids: list[str] = []
+        seen: set[str] = set()
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            mid = (item.get("id") or "").strip()
+            if not mid:
+                continue
+            lower_mid = mid.lower()
+            if any(tag in lower_mid for tag in _OAI_EXCLUDED_MODEL_TAGS):
+                continue
+            if mid not in seen:
+                seen.add(mid)
+                model_ids.append(mid)
+        model_ids.sort()
+        return [{"id": m, "label": m} for m in model_ids]
+
+    if provider == "cloudflare":
+        return [{"id": m, "label": m} for m in _CF_PRESET_MODELS]
+
+    raise ValueError(f"Unsupported AI provider: {provider}")
+
+
 def user_has_role_configured(user, role="note") -> bool:
-    """Return True if the user has valid encrypted credentials for the role's selected provider."""
+    """Return True if the user has valid credentials configured for the role's selected provider."""
     if not user:
         return False
     provider = _get_role_provider(user, role)
+    prefix = "router" if role == "router" else "note"
     if provider == "cloudflare":
-        acct_attr = "router_cf_account_id_encrypted" if role == "router" else "note_cf_account_id_encrypted"
-        tok_attr = "router_cf_api_token_encrypted" if role == "router" else "note_cf_api_token_encrypted"
-        return bool(getattr(user, acct_attr, None) and getattr(user, tok_attr, None))
-    key_attr = "router_gemini_key_encrypted" if role == "router" else "note_gemini_key_encrypted"
-    return bool(getattr(user, key_attr, None))
+        return bool(
+            getattr(user, f"{prefix}_cf_account_id_encrypted", None)
+            and getattr(user, f"{prefix}_cf_api_token_encrypted", None)
+        )
+    if provider == "openai_compatible":
+        base_url = (getattr(user, f"{prefix}_oai_base_url", None) or "").strip()
+        model = (getattr(user, f"{prefix}_ai_model", None) or "").strip()
+        return bool(base_url and model)
+    return bool(getattr(user, f"{prefix}_gemini_key_encrypted", None))
 
 
-def _ask_cloudflare(prompt_or_messages, account_id, api_token, system_instruction=None):
-    """Send a chat completion request to Cloudflare Workers AI with model fallback."""
-    if not account_id or not api_token:
+def _ask_cloudflare(prompt_or_messages, account_id, api_token, model, system_instruction=None):
+    """Send a chat completion request to Cloudflare Workers AI for the exact configured model."""
+    if not account_id or not api_token or not model:
         return None
 
     messages = []
@@ -685,44 +849,36 @@ def _ask_cloudflare(prompt_or_messages, account_id, api_token, system_instructio
     else:
         messages.append({"role": "user", "content": str(prompt_or_messages)})
 
-    cf_models = [
-        "@cf/zai-org/glm-4.7-flash",
-        "@cf/openai/gpt-oss-20b",
-    ]
     headers = {
         "Authorization": f"Bearer {api_token}",
         "Content-Type": "application/json",
     }
-
-    for model in cf_models:
-        url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
-        try:
-            res = requests.post(
-                url,
-                headers=headers,
-                json={"messages": messages, "max_tokens": 4096},
-                timeout=45,
+    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
+    try:
+        res = requests.post(
+            url,
+            headers=headers,
+            json={"messages": messages, "max_tokens": 4096},
+            timeout=45,
+        )
+        if res.status_code != 200:
+            logger.warning(
+                "[_ask_cloudflare] Model '%s' returned HTTP %s: %s",
+                model, res.status_code, res.text[:200],
             )
-            if res.status_code != 200:
-                logger.warning(
-                    "[_ask_cloudflare] Model '%s' returned HTTP %s: %s",
-                    model, res.status_code, res.text[:200],
-                )
-                continue
-            data = res.json()
-            result = data.get("result") or {}
-            text = result.get("response")
-            if not text and isinstance(result.get("choices"), list) and result["choices"]:
-                text = (result["choices"][0].get("message") or {}).get("content")
-            if text:
-                return text
-        except Exception as e:
-            logger.warning("[_ask_cloudflare] Model '%s' failed: %s", model, e)
-            continue
-    return None
+            return None
+        data = res.json()
+        result = data.get("result") or {}
+        text = result.get("response")
+        if not text and isinstance(result.get("choices"), list) and result["choices"]:
+            text = (result["choices"][0].get("message") or {}).get("content")
+        return text or None
+    except Exception as e:
+        logger.warning("[_ask_cloudflare] Model '%s' failed: %s", model, e)
+        return None
 
 
-def _run_cloudflare_for_action(question, action, account_id, api_token, count=None):
+def _run_cloudflare_for_action(question, action, account_id, api_token, model, count=None):
     """Execute an ask_gemini action via Cloudflare Workers AI and format the response."""
     prompt_map = {
         "create_note": NOTE_CREATION_PROMPT,
@@ -747,6 +903,7 @@ def _run_cloudflare_for_action(question, action, account_id, api_token, count=No
         f"prompt: {user_text}",
         account_id,
         api_token,
+        model=model,
         system_instruction=prompt_prefix,
     )
     if not text:
@@ -771,6 +928,129 @@ def _run_cloudflare_for_action(question, action, account_id, api_token, count=No
     return text
 
 
+def _ask_openai_compatible(
+    messages,
+    base_url: str,
+    api_key: str,
+    model: str,
+    response_schema=None,
+    json_mode: bool = False,
+    max_tokens: int = 4096,
+):
+    """Send a chat completion request to an OpenAI-compatible /chat/completions endpoint."""
+    clean_url = (base_url or "").strip().rstrip("/")
+    if not clean_url or not model:
+        return None
+
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    payload = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": max_tokens,
+    }
+    if response_schema is not None:
+        payload["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "response",
+                "strict": True,
+                "schema": response_schema,
+            },
+        }
+    elif json_mode:
+        payload["response_format"] = {"type": "json_object"}
+
+    url = f"{clean_url}/chat/completions"
+    res = requests.post(url, headers=headers, json=payload, timeout=45)
+    if res.status_code in (400, 422) and "response_format" in payload:
+        retry_payload = {k: v for k, v in payload.items() if k != "response_format"}
+        res = requests.post(url, headers=headers, json=retry_payload, timeout=45)
+
+    if res.status_code == 429:
+        raise RuntimeError(f"429 rate limit exceeded: {res.text[:200]}")
+    if res.status_code != 200:
+        raise RuntimeError(f"HTTP {res.status_code}: {res.text[:200]}")
+
+    data = res.json()
+    choices = data.get("choices") or []
+    if not choices:
+        return None
+    message = choices[0].get("message") or {}
+    return message.get("content")
+
+
+def _run_openai_compatible_for_action(
+    question,
+    action: str,
+    base_url: str,
+    api_key: str,
+    model: str,
+    count=None,
+):
+    """Execute an ask_gemini action via an OpenAI-compatible endpoint and format the response."""
+    prompt_map = {
+        "create_note": NOTE_CREATION_PROMPT,
+        "note_action": NOTE_ACTION_PROMPT,
+        "metadata": NOTE_CREATION_PROMPT,
+        "batch_summary": BATCH_SUMMARY_PROMPT,
+        "summarize": ACTION_SUMMARIZE_PROMPT,
+        "create_flashcards": FLASHCARD_CREATION_PROMPT,
+        "create_quiz": QUIZ_CREATION_PROMPT,
+        "format_note": NOTE_FORMATTING_PROMPT,
+        "edit_note": NOTE_EDITING_PROMPT,
+    }
+    prompt_prefix = prompt_map.get(action)
+    if not prompt_prefix:
+        return None
+
+    if action in {"create_flashcards", "create_quiz"} and count:
+        prompt_prefix = f"{prompt_prefix}\nGenerate exactly {count} items."
+
+    user_text = question[0] if isinstance(question, list) and question else question
+    json_actions = {"create_note", "metadata", "create_flashcards", "create_quiz"}
+    messages = [
+        {"role": "system", "content": prompt_prefix},
+        {"role": "user", "content": f"prompt: {user_text}"},
+    ]
+    text = _ask_openai_compatible(
+        messages,
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        json_mode=(action in json_actions),
+        max_tokens=4096,
+    )
+    if not text:
+        return None
+
+    if action == "note_action":
+        return md_to_html(text), text
+    if action == "create_flashcards":
+        parsed = parse_json_object(
+            text, "Flashcard generation returned invalid format.", allow_list=True
+        )
+        if is_ai_error(parsed) or not isinstance(parsed, list):
+            return ai_error(
+                "invalid_json",
+                "Flashcard generation failed. Please try again.",
+            )
+        return parsed
+    if action == "create_quiz":
+        parsed = parse_json_object(
+            text, "quiz generation returned invalid format.", allow_list=True
+        )
+        if is_ai_error(parsed) or not isinstance(parsed, list):
+            return ai_error(
+                "invalid_json",
+                "Quiz generation failed. Please try again.",
+            )
+        return parsed
+    return text
+
+
 # ── Gemini caller ────────────────────────────────────────────────────
 
 def ask_gemini(question, action, user=None, count=None, role="note"):
@@ -782,10 +1062,48 @@ def ask_gemini(question, action, user=None, count=None, role="note"):
 
     provider = _get_role_provider(resolved_user, role)
 
-    if action == "detect_regions" and provider == "cloudflare":
+    if action == "detect_regions" and provider != "gemini":
         raise MissingAPIKeyError(
             "OCR diagram extraction requires Google Gemini selected in Note & Study Engine settings."
         )
+
+    if provider == "openai_compatible":
+        base_url, oai_key = _get_role_openai_credentials(resolved_user, role)
+        model = _get_role_model(resolved_user, role)
+        if not (base_url and model):
+            msg = (
+                "Intent Router API key is not configured. Please configure it in Settings → AI & API Key."
+                if role == "router"
+                else "Note & Study Engine API key is not configured. Please configure it in Settings → AI & API Key."
+            )
+            raise MissingAPIKeyError(msg)
+        try:
+            oai_result = _run_openai_compatible_for_action(
+                question,
+                action,
+                base_url,
+                oai_key,
+                model,
+                count=effective_count,
+            )
+            if oai_result is not None:
+                return oai_result
+        except Exception as e:
+            if is_rate_limit_error(e):
+                return {
+                    "error": True,
+                    "type": "rate_limit",
+                    "msg": "Our AI services are experiencing high demand. Please avoid note-related requests for a few minutes.",
+                }
+            logger.warning("[ask_gemini] OpenAI-compatible call failed for action='%s': %s", action, e)
+        return {
+            "error": True,
+            "type": "api_error",
+            "msg": (
+                f"An error occurred while processing your "
+                f"{action.replace('_', ' ')} request. Please try again later."
+            ),
+        }
 
     if provider == "cloudflare":
         cf_account_id, cf_api_token = _get_role_cloudflare_credentials(resolved_user, role)
@@ -796,8 +1114,9 @@ def ask_gemini(question, action, user=None, count=None, role="note"):
                 else "Note & Study Engine API key is not configured. Please configure it in Settings → AI & API Key."
             )
             raise MissingAPIKeyError(msg)
+        cf_model = _get_role_model(resolved_user, role)
         cf_result = _run_cloudflare_for_action(
-            question, action, cf_account_id, cf_api_token, count=effective_count
+            question, action, cf_account_id, cf_api_token, model=cf_model, count=effective_count
         )
         if cf_result is not None:
             return cf_result
@@ -824,8 +1143,11 @@ def ask_gemini(question, action, user=None, count=None, role="note"):
         raise MissingAPIKeyError(msg)
 
     lite_only_actions = {"batch_summary", "metadata", "summarize"}
-    models_to_try = _get_ordered_gemini_models(
-        client, key_fp, prefer_lite=(action in lite_only_actions)
+    selected_model = _get_role_model(resolved_user, role)
+    models_to_try = (
+        _get_ordered_gemini_models(client, key_fp, prefer_lite=(action in lite_only_actions))
+        if selected_model == "auto"
+        else [selected_model]
     )
 
     def build_contents(prompt_prefix, payload):
@@ -970,7 +1292,7 @@ def ask_gemini(question, action, user=None, count=None, role="note"):
                 "[ask_gemini] Model '%s' failed for action='%s': %s",
                 model, action, e,
             )
-            if is_rate_limit_error(e):
+            if selected_model == "auto" and is_rate_limit_error(e):
                 _record_gemini_rate_limit(key_fp, model, e)
             continue
 

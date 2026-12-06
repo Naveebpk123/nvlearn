@@ -217,37 +217,53 @@
             <section id="tab-ai" class="settings-panel hidden" role="tabpanel">
                 <h2>AI &amp; API Key</h2>
 
-                <!-- Subcard 1: Note & Study Engine -->
-                <div class="settings-subcard" data-role="note">
+                {% set cf_curated_models = [
+                    ('@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'Llama 3.3 70B Instruct FP8 Fast'),
+                    ('@cf/zai-org/glm-4.7-flash', 'GLM 4.7 Flash'),
+                    ('@cf/openai/gpt-oss-20b', 'GPT-OSS 20B'),
+                    ('@cf/qwen/qwen2.5-72b-instruct', 'Qwen 2.5 72B Instruct'),
+                    ('@cf/meta/llama-3.1-8b-instruct-fast', 'Llama 3.1 8B Instruct Fast')
+                ] %}
+                {% set cf_curated_ids = cf_curated_models | map(attribute=0) | list %}
+
+                {% macro ai_role_subcard(role, cap, title, hint, provider, model, configured, has_gemini, gemini_mask, has_cf, cf_account_mask, oai_url, has_oai_key, oai_key_mask, has_oai, default_cf_model) %}
+                <div class="settings-subcard" data-role="{{ role }}">
                     <div class="settings-subcard-header">
-                        <h3>Note &amp; Study Engine</h3>
-                        <span id="noteStatusBadge" class="status-badge {{ 'active-key' if note_configured else '' }}">
-                            {% if note_configured %}
-                                {{ 'Cloudflare configured' if note_provider == 'cloudflare' else 'Gemini configured' }}
+                        <h3>{{ title }}</h3>
+                        <span id="{{ role }}StatusBadge" class="status-badge {{ 'active-key' if configured else '' }}">
+                            {% if configured %}
+                                {% if provider == 'cloudflare' %}
+                                    Cloudflare configured
+                                {% elif provider == 'openai_compatible' %}
+                                    OpenAI-Compatible configured
+                                {% else %}
+                                    Gemini configured
+                                {% endif %}
                             {% else %}
                                 Not configured
                             {% endif %}
                         </span>
                     </div>
-                    <p class="settings-hint">Powers note generation, NVLearn AI chat responses, quizzes, flashcards, OCR diagram extraction, and automatic note title &amp; tag generation.</p>
+                    <p class="settings-hint">{{ hint }}</p>
 
                     <div class="form-control">
-                        <label for="noteProviderSelect">Provider</label>
-                        <select id="noteProviderSelect" class="form-input">
-                            <option value="gemini" {{ 'selected' if note_provider == 'gemini' else '' }}>Google Gemini</option>
-                            <option value="cloudflare" {{ 'selected' if note_provider == 'cloudflare' else '' }}>Cloudflare Workers AI</option>
+                        <label for="{{ role }}ProviderSelect">Provider</label>
+                        <select id="{{ role }}ProviderSelect" class="form-input">
+                            <option value="gemini" {{ 'selected' if provider == 'gemini' else '' }}>Google Gemini</option>
+                            <option value="cloudflare" {{ 'selected' if provider == 'cloudflare' else '' }}>Cloudflare Workers AI</option>
+                            <option value="openai_compatible" {{ 'selected' if provider == 'openai_compatible' else '' }}>OpenAI-Compatible (Ollama, LM Studio, OpenRouter, Groq)</option>
                         </select>
                     </div>
 
-                    <div id="noteGeminiFields" class="role-provider-fields {{ '' if note_provider == 'gemini' else 'hidden' }}">
+                    <div id="{{ role }}GeminiFields" class="role-provider-fields {{ '' if provider == 'gemini' else 'hidden' }}">
                         <div class="form-control">
-                            <label for="noteGeminiKeyInput">Gemini API Key</label>
+                            <label for="{{ role }}GeminiKeyInput">Gemini API Key</label>
                             <div class="password-wrapper">
                                 <input
                                     type="password"
-                                    id="noteGeminiKeyInput"
+                                    id="{{ role }}GeminiKeyInput"
                                     class="form-input"
-                                    placeholder="{{ note_gemini_mask if note_has_gemini else 'AIzaSy...' }}"
+                                    placeholder="{{ gemini_mask if has_gemini else 'AIzaSy...' }}"
                                     autocomplete="off"
                                 >
                                 <button type="button" class="password-toggle-btn" aria-label="Show password">
@@ -262,27 +278,48 @@
                                 </button>
                             </div>
                         </div>
-                    </div>
-
-                    <div id="noteCloudflareFields" class="role-provider-fields {{ '' if note_provider == 'cloudflare' else 'hidden' }}">
                         <div class="form-control">
-                            <label for="noteCfAccountIdInput">Account ID</label>
+                            <label for="{{ role }}GeminiModelSelect">Model</label>
+                            {% set active_gem_model = model if (provider == 'gemini' and model) else 'auto' %}
+                            <div class="model-select-row">
+                                <select id="{{ role }}GeminiModelSelect" class="form-input">
+                                    <option value="auto" {{ 'selected' if active_gem_model == 'auto' else '' }}>Auto (Best Available / Quota-Aware)</option>
+                                    {% if active_gem_model != 'auto' %}
+                                    <option value="{{ active_gem_model }}" selected>{{ active_gem_model }}</option>
+                                    {% endif %}
+                                    <option value="__custom__">Enter custom model ID...</option>
+                                </select>
+                                <button type="button" id="{{ role }}GeminiFetchModelsBtn" class="button cancel">Fetch Models</button>
+                            </div>
                             <input
                                 type="text"
-                                id="noteCfAccountIdInput"
+                                id="{{ role }}GeminiCustomModelInput"
+                                class="form-input custom-model-input hidden"
+                                placeholder="e.g. gemini-2.5-flash"
+                                autocomplete="off"
+                            >
+                        </div>
+                    </div>
+
+                    <div id="{{ role }}CloudflareFields" class="role-provider-fields {{ '' if provider == 'cloudflare' else 'hidden' }}">
+                        <div class="form-control">
+                            <label for="{{ role }}CfAccountIdInput">Account ID</label>
+                            <input
+                                type="text"
+                                id="{{ role }}CfAccountIdInput"
                                 class="form-input"
-                                placeholder="{{ note_cf_account_mask if note_has_cf else '32-character Cloudflare Account ID' }}"
+                                placeholder="{{ cf_account_mask if has_cf else '32-character Cloudflare Account ID' }}"
                                 autocomplete="off"
                             >
                         </div>
                         <div class="form-control">
-                            <label for="noteCfApiTokenInput">API Token</label>
+                            <label for="{{ role }}CfApiTokenInput">API Token</label>
                             <div class="password-wrapper">
                                 <input
                                     type="password"
-                                    id="noteCfApiTokenInput"
+                                    id="{{ role }}CfApiTokenInput"
                                     class="form-input"
-                                    placeholder="{{ '••••••••••••' if note_has_cf else 'Cloudflare API Token' }}"
+                                    placeholder="{{ '••••••••••••' if has_cf else 'Cloudflare API Token' }}"
                                     autocomplete="off"
                                 >
                                 <button type="button" class="password-toggle-btn" aria-label="Show password">
@@ -297,103 +334,121 @@
                                 </button>
                             </div>
                         </div>
+                        <div class="form-control">
+                            <label for="{{ role }}CfModelSelect">Model</label>
+                            {% set active_cf_model = model if (provider == 'cloudflare' and model) else default_cf_model %}
+                            <select id="{{ role }}CfModelSelect" class="form-input">
+                                {% for cf_id, cf_label in cf_curated_models %}
+                                <option value="{{ cf_id }}" {{ 'selected' if active_cf_model == cf_id else '' }}>{{ cf_label }} ({{ cf_id }})</option>
+                                {% endfor %}
+                                {% if active_cf_model and active_cf_model not in cf_curated_ids %}
+                                <option value="{{ active_cf_model }}" selected>{{ active_cf_model }}</option>
+                                {% endif %}
+                                <option value="__custom__">Enter custom model ID...</option>
+                            </select>
+                            <input
+                                type="text"
+                                id="{{ role }}CfCustomModelInput"
+                                class="form-input custom-model-input hidden"
+                                placeholder="e.g. @cf/meta/llama-3.3-70b-instruct-fp8-fast"
+                                autocomplete="off"
+                            >
+                        </div>
+                    </div>
+
+                    <div id="{{ role }}OpenAiFields" class="role-provider-fields {{ '' if provider == 'openai_compatible' else 'hidden' }}">
+                        <div class="form-control">
+                            <label for="{{ role }}OaiBaseUrlInput">Base URL</label>
+                            <input
+                                type="url"
+                                id="{{ role }}OaiBaseUrlInput"
+                                class="form-input"
+                                value="{{ oai_url }}"
+                                placeholder="http://localhost:11434/v1"
+                                autocomplete="off"
+                            >
+                            <div class="oai-preset-pills" role="group" aria-label="Provider Base URL presets">
+                                <button type="button" class="oai-preset-pill" data-url="http://localhost:11434/v1">Ollama</button>
+                                <button type="button" class="oai-preset-pill" data-url="http://localhost:1234/v1">LM Studio</button>
+                                <button type="button" class="oai-preset-pill" data-url="https://openrouter.ai/api/v1">OpenRouter</button>
+                                <button type="button" class="oai-preset-pill" data-url="https://api.groq.com/openai/v1">Groq</button>
+                            </div>
+                        </div>
+                        <div class="form-control">
+                            <label for="{{ role }}OaiApiKeyInput">API Key <span class="settings-hint">(optional for local servers)</span></label>
+                            <div class="password-wrapper">
+                                <input
+                                    type="password"
+                                    id="{{ role }}OaiApiKeyInput"
+                                    class="form-input"
+                                    placeholder="{{ oai_key_mask if has_oai_key else 'Leave blank for local Ollama / LM Studio' }}"
+                                    autocomplete="off"
+                                >
+                                <button type="button" class="password-toggle-btn" aria-label="Show password">
+                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                                        <circle cx="12" cy="12" r="3"/>
+                                    </svg>
+                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+                                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
+                                        <line x1="1" y1="1" x2="23" y2="23"/>
+                                    </svg>
+                                </button>
+                            </div>
+                        </div>
+                        <div class="form-control">
+                            <label for="{{ role }}OaiModelSelect">Model</label>
+                            {% set active_oai_model = model if (provider == 'openai_compatible' and model) else '' %}
+                            <div class="model-select-row">
+                                <select id="{{ role }}OaiModelSelect" class="form-input">
+                                    {% if active_oai_model %}
+                                    <option value="{{ active_oai_model }}" selected>{{ active_oai_model }}</option>
+                                    {% else %}
+                                    <option value="">-- Fetch or enter custom model --</option>
+                                    {% endif %}
+                                    <option value="__custom__">Enter custom model ID...</option>
+                                </select>
+                                <button type="button" id="{{ role }}OaiFetchModelsBtn" class="button cancel">Fetch Models</button>
+                            </div>
+                            <input
+                                type="text"
+                                id="{{ role }}OaiCustomModelInput"
+                                class="form-input custom-model-input hidden"
+                                placeholder="e.g. llama3.2, qwen2.5:14b, gpt-4o"
+                                autocomplete="off"
+                            >
+                        </div>
                     </div>
 
                     <div class="settings-subcard-actions">
-                        <button type="button" id="saveNoteAiBtn" class="button">Save</button>
-                        <button type="button" id="testNoteAiBtn" class="button cancel">Test Connection</button>
-                        <button type="button" id="removeNoteAiBtn" class="button danger {{ '' if (note_has_gemini or note_has_cf) else 'hidden' }}">Remove</button>
+                        <button type="button" id="save{{ cap }}AiBtn" class="button">Save</button>
+                        <button type="button" id="test{{ cap }}AiBtn" class="button cancel">Test Connection</button>
+                        <button type="button" id="remove{{ cap }}AiBtn" class="button danger {{ '' if (has_gemini or has_cf or has_oai or has_oai_key) else 'hidden' }}">Remove</button>
                     </div>
                 </div>
+                {% endmacro %}
+
+                <!-- Subcard 1: Note & Study Engine -->
+                {{ ai_role_subcard(
+                    'note', 'Note', 'Note & Study Engine',
+                    'Powers note generation, NVLearn AI chat responses, quizzes, flashcards, OCR diagram extraction, and automatic note title & tag generation.',
+                    note_provider, note_model, note_configured,
+                    note_has_gemini, note_gemini_mask,
+                    note_has_cf, note_cf_account_mask,
+                    note_oai_url, note_has_oai_key, note_oai_key_mask, note_has_oai,
+                    '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
+                ) }}
 
                 <!-- Subcard 2: Intent Router -->
-                <div class="settings-subcard" data-role="router">
-                    <div class="settings-subcard-header">
-                        <h3>Intent Router</h3>
-                        <span id="routerStatusBadge" class="status-badge {{ 'active-key' if router_configured else '' }}">
-                            {% if router_configured %}
-                                {{ 'Cloudflare configured' if router_provider == 'cloudflare' else 'Gemini configured' }}
-                            {% else %}
-                                Not configured
-                            {% endif %}
-                        </span>
-                    </div>
-                    <p class="settings-hint">Powers intent routing and query classification in NVLearn AI.</p>
-
-                    <div class="form-control">
-                        <label for="routerProviderSelect">Provider</label>
-                        <select id="routerProviderSelect" class="form-input">
-                            <option value="gemini" {{ 'selected' if router_provider == 'gemini' else '' }}>Google Gemini</option>
-                            <option value="cloudflare" {{ 'selected' if router_provider == 'cloudflare' else '' }}>Cloudflare Workers AI</option>
-                        </select>
-                    </div>
-
-                    <div id="routerGeminiFields" class="role-provider-fields {{ '' if router_provider == 'gemini' else 'hidden' }}">
-                        <div class="form-control">
-                            <label for="routerGeminiKeyInput">Gemini API Key</label>
-                            <div class="password-wrapper">
-                                <input
-                                    type="password"
-                                    id="routerGeminiKeyInput"
-                                    class="form-input"
-                                    placeholder="{{ router_gemini_mask if router_has_gemini else 'AIzaSy...' }}"
-                                    autocomplete="off"
-                                >
-                                <button type="button" class="password-toggle-btn" aria-label="Show password">
-                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-                                        <circle cx="12" cy="12" r="3"/>
-                                    </svg>
-                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
-                                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
-                                        <line x1="1" y1="1" x2="23" y2="23"/>
-                                    </svg>
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div id="routerCloudflareFields" class="role-provider-fields {{ '' if router_provider == 'cloudflare' else 'hidden' }}">
-                        <div class="form-control">
-                            <label for="routerCfAccountIdInput">Account ID</label>
-                            <input
-                                type="text"
-                                id="routerCfAccountIdInput"
-                                class="form-input"
-                                placeholder="{{ router_cf_account_mask if router_has_cf else '32-character Cloudflare Account ID' }}"
-                                autocomplete="off"
-                            >
-                        </div>
-                        <div class="form-control">
-                            <label for="routerCfApiTokenInput">API Token</label>
-                            <div class="password-wrapper">
-                                <input
-                                    type="password"
-                                    id="routerCfApiTokenInput"
-                                    class="form-input"
-                                    placeholder="{{ '••••••••••••' if router_has_cf else 'Cloudflare API Token' }}"
-                                    autocomplete="off"
-                                >
-                                <button type="button" class="password-toggle-btn" aria-label="Show password">
-                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-                                        <circle cx="12" cy="12" r="3"/>
-                                    </svg>
-                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
-                                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
-                                        <line x1="1" y1="1" x2="23" y2="23"/>
-                                    </svg>
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="settings-subcard-actions">
-                        <button type="button" id="saveRouterAiBtn" class="button">Save</button>
-                        <button type="button" id="testRouterAiBtn" class="button cancel">Test Connection</button>
-                        <button type="button" id="removeRouterAiBtn" class="button danger {{ '' if (router_has_gemini or router_has_cf) else 'hidden' }}">Remove</button>
-                    </div>
-                </div>
+                {{ ai_role_subcard(
+                    'router', 'Router', 'Intent Router',
+                    'Powers intent routing and query classification in NVLearn AI.',
+                    router_provider, router_model, router_configured,
+                    router_has_gemini, router_gemini_mask,
+                    router_has_cf, router_cf_account_mask,
+                    router_oai_url, router_has_oai_key, router_oai_key_mask, router_has_oai,
+                    '@cf/zai-org/glm-4.7-flash'
+                ) }}
 
                 <!-- Subcard 3: Study & Metadata Preferences -->
                 <div class="settings-subcard">

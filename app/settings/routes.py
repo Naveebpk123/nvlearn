@@ -56,6 +56,24 @@ def _mask_cf_account(account_id: str) -> str:
     return "••••"
 
 
+def _mask_oai_key(key: str) -> str:
+    if not key:
+        return ""
+    return f"••••{key[-4:]}" if len(key) > 4 else "••••"
+
+
+def _default_model_for(provider: str, role: str) -> str:
+    if provider == "gemini":
+        return "auto"
+    if provider == "cloudflare":
+        return (
+            "@cf/zai-org/glm-4.7-flash"
+            if role == "router"
+            else "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+        )
+    return ""
+
+
 def _get_role_attrs(role: str):
     prefix = "router" if role == "router" else "note"
     return {
@@ -63,6 +81,9 @@ def _get_role_attrs(role: str):
         "gemini": f"{prefix}_gemini_key_encrypted",
         "cf_acct": f"{prefix}_cf_account_id_encrypted",
         "cf_tok": f"{prefix}_cf_api_token_encrypted",
+        "model": f"{prefix}_ai_model",
+        "oai_url": f"{prefix}_oai_base_url",
+        "oai_key": f"{prefix}_oai_key_encrypted",
     }
 
 
@@ -70,34 +91,52 @@ def _get_role_attrs(role: str):
 @login_required
 def settings():
     """Render the user settings page."""
+    from ai_service import user_has_role_configured
+
     note_provider = current_user.note_ai_provider or "gemini"
     note_gemini = decrypt_secret(current_user.note_gemini_key_encrypted) if current_user.note_gemini_key_encrypted else None
     note_cf_acct = decrypt_secret(current_user.note_cf_account_id_encrypted) if current_user.note_cf_account_id_encrypted else None
     note_cf_tok = decrypt_secret(current_user.note_cf_api_token_encrypted) if current_user.note_cf_api_token_encrypted else None
-    note_configured = bool(note_cf_acct and note_cf_tok) if note_provider == "cloudflare" else bool(note_gemini)
+    note_oai_url = current_user.note_oai_base_url or ""
+    note_oai_key = decrypt_secret(current_user.note_oai_key_encrypted) if current_user.note_oai_key_encrypted else None
+    note_model = (current_user.note_ai_model or "").strip() or _default_model_for(note_provider, "note")
+    note_configured = user_has_role_configured(current_user, "note")
 
     router_provider = current_user.router_ai_provider or "gemini"
     router_gemini = decrypt_secret(current_user.router_gemini_key_encrypted) if current_user.router_gemini_key_encrypted else None
     router_cf_acct = decrypt_secret(current_user.router_cf_account_id_encrypted) if current_user.router_cf_account_id_encrypted else None
     router_cf_tok = decrypt_secret(current_user.router_cf_api_token_encrypted) if current_user.router_cf_api_token_encrypted else None
-    router_configured = bool(router_cf_acct and router_cf_tok) if router_provider == "cloudflare" else bool(router_gemini)
+    router_oai_url = current_user.router_oai_base_url or ""
+    router_oai_key = decrypt_secret(current_user.router_oai_key_encrypted) if current_user.router_oai_key_encrypted else None
+    router_model = (current_user.router_ai_model or "").strip() or _default_model_for(router_provider, "router")
+    router_configured = user_has_role_configured(current_user, "router")
 
     config = SystemConfig.get_config()
     return render_template(
         "settings.html",
         user=current_user,
         note_provider=note_provider,
+        note_model=note_model,
         note_configured=note_configured,
         note_has_gemini=bool(note_gemini),
         note_gemini_mask=_mask_gemini_key(note_gemini or ""),
         note_has_cf=bool(note_cf_acct and note_cf_tok),
         note_cf_account_mask=_mask_cf_account(note_cf_acct or ""),
+        note_oai_url=note_oai_url,
+        note_has_oai_key=bool(note_oai_key),
+        note_oai_key_mask=_mask_oai_key(note_oai_key or ""),
+        note_has_oai=bool(note_oai_url and (current_user.note_ai_model or "").strip()),
         router_provider=router_provider,
+        router_model=router_model,
         router_configured=router_configured,
         router_has_gemini=bool(router_gemini),
         router_gemini_mask=_mask_gemini_key(router_gemini or ""),
         router_has_cf=bool(router_cf_acct and router_cf_tok),
         router_cf_account_mask=_mask_cf_account(router_cf_acct or ""),
+        router_oai_url=router_oai_url,
+        router_has_oai_key=bool(router_oai_key),
+        router_oai_key_mask=_mask_oai_key(router_oai_key or ""),
+        router_has_oai=bool(router_oai_url and (current_user.router_ai_model or "").strip()),
         auto_metadata_enabled=True if current_user.auto_metadata_enabled is None else current_user.auto_metadata_enabled,
         custom_ai_instructions=current_user.custom_ai_instructions or "",
         default_practice_count=current_user.default_practice_count or 10,
@@ -323,20 +362,78 @@ def change_password():
         ), 500
 
 
+@settings_bp.route("/fetch-role-models", methods=["POST"])
+@login_required
+def fetch_role_models():
+    """Fetch available models for an AI role's selected provider."""
+    data = request.get_json(silent=True) or {}
+    role = data.get("role")
+    provider = data.get("provider")
+    if role not in {"note", "router"}:
+        return jsonify(
+            {"ok": False, "status": "error", "error": "Invalid AI role.", "message": "Invalid AI role."}
+        ), 400
+    if provider not in {"gemini", "cloudflare", "openai_compatible"}:
+        return jsonify(
+            {"ok": False, "status": "error", "error": "Invalid AI provider.", "message": "Invalid AI provider."}
+        ), 400
+
+    attrs = _get_role_attrs(role)
+    api_key = (data.get("api_key") or "").strip()
+    account_id = (data.get("account_id") or "").strip()
+    base_url = (data.get("base_url") or "").strip()
+
+    if provider == "gemini" and not api_key:
+        enc = getattr(current_user, attrs["gemini"], None)
+        api_key = decrypt_secret(enc) or "" if enc else ""
+    elif provider == "cloudflare":
+        if not account_id:
+            enc_acct = getattr(current_user, attrs["cf_acct"], None)
+            account_id = decrypt_secret(enc_acct) or "" if enc_acct else ""
+        if not api_key:
+            enc_tok = getattr(current_user, attrs["cf_tok"], None)
+            api_key = decrypt_secret(enc_tok) or "" if enc_tok else ""
+    elif provider == "openai_compatible":
+        if not base_url:
+            base_url = (getattr(current_user, attrs["oai_url"], None) or "").strip()
+        if not api_key:
+            enc_oai = getattr(current_user, attrs["oai_key"], None)
+            api_key = decrypt_secret(enc_oai) or "" if enc_oai else ""
+
+    try:
+        from ai_service import fetch_provider_models
+
+        models = fetch_provider_models(
+            provider,
+            api_key=api_key,
+            account_id=account_id,
+            base_url=base_url,
+        )
+        return jsonify({"ok": True, "status": "success", "models": models})
+    except Exception as e:
+        current_app.logger.warning(
+            "[settings.fetch_role_models] %s/%s failed: %s", role, provider, e
+        )
+        return jsonify(
+            {"ok": False, "status": "error", "error": str(e), "message": str(e)}
+        ), 400
+
+
 @settings_bp.route("/save-ai-role", methods=["POST"])
 @login_required
 def save_ai_role():
-    """Save the provider selection and encrypted credentials for an AI role ('note' or 'router')."""
+    """Save the provider selection, model, and encrypted credentials for an AI role ('note' or 'router')."""
     data = request.get_json(silent=True) or {}
     role = data.get("role")
     provider = data.get("provider")
     if role not in {"note", "router"}:
         return jsonify({"status": "error", "message": "Invalid AI role."}), 400
-    if provider not in {"gemini", "cloudflare"}:
+    if provider not in {"gemini", "cloudflare", "openai_compatible"}:
         return jsonify({"status": "error", "message": "Invalid AI provider."}), 400
 
     attrs = _get_role_attrs(role)
     role_label = "Intent Router" if role == "router" else "Note & Study Engine"
+    model = (data.get("model") or "").strip()
     mask = ""
 
     if provider == "gemini":
@@ -352,7 +449,9 @@ def save_ai_role():
         else:
             existing_plain = decrypt_secret(existing_enc) or ""
             mask = _mask_gemini_key(existing_plain)
-    else:
+        model = model or "auto"
+        setattr(current_user, attrs["model"], model)
+    elif provider == "cloudflare":
         account_id = (data.get("cf_account_id") or "").strip()
         api_token = (data.get("cf_api_token") or "").strip()
         existing_acct = getattr(current_user, attrs["cf_acct"], None)
@@ -361,6 +460,10 @@ def save_ai_role():
             return jsonify(
                 {"status": "error", "message": f"Both Account ID and API Token are required for {role_label}."}
             ), 400
+        if not model:
+            return jsonify(
+                {"status": "error", "message": f"Please select or enter a Cloudflare model ID for {role_label}."}
+            ), 400
         if account_id:
             setattr(current_user, attrs["cf_acct"], encrypt_secret(account_id))
             mask = _mask_cf_account(account_id)
@@ -368,6 +471,26 @@ def save_ai_role():
             mask = _mask_cf_account(decrypt_secret(existing_acct) or "")
         if api_token:
             setattr(current_user, attrs["cf_tok"], encrypt_secret(api_token))
+        setattr(current_user, attrs["model"], model)
+    else:
+        base_url = (data.get("oai_base_url") or data.get("base_url") or "").strip().rstrip("/")
+        oai_key = (data.get("oai_api_key") or data.get("api_key") or "").strip()
+        if not base_url or not (base_url.startswith("http://") or base_url.startswith("https://")):
+            return jsonify(
+                {"status": "error", "message": f"Please enter a valid http(s) Base URL for {role_label}."}
+            ), 400
+        if not model:
+            return jsonify(
+                {"status": "error", "message": f"Please enter or fetch a model ID for {role_label}."}
+            ), 400
+        setattr(current_user, attrs["oai_url"], base_url)
+        setattr(current_user, attrs["model"], model)
+        if oai_key:
+            setattr(current_user, attrs["oai_key"], encrypt_secret(oai_key))
+            mask = _mask_oai_key(oai_key)
+        else:
+            existing_oai_enc = getattr(current_user, attrs["oai_key"], None)
+            mask = _mask_oai_key(decrypt_secret(existing_oai_enc) or "") if existing_oai_enc else ""
 
     try:
         setattr(current_user, attrs["provider"], provider)
@@ -377,6 +500,7 @@ def save_ai_role():
                 "status": "success",
                 "message": f"{role_label} settings saved.",
                 "provider": provider,
+                "model": model,
                 "configured": True,
                 "mask": mask,
             }
@@ -396,10 +520,11 @@ def test_ai_role():
     provider = data.get("provider")
     if role not in {"note", "router"}:
         return jsonify({"status": "error", "message": "Invalid AI role."}), 400
-    if provider not in {"gemini", "cloudflare"}:
+    if provider not in {"gemini", "cloudflare", "openai_compatible"}:
         return jsonify({"status": "error", "message": "Invalid AI provider."}), 400
 
     attrs = _get_role_attrs(role)
+    submitted_model = (data.get("model") or "").strip()
 
     if provider == "gemini":
         api_key = (data.get("gemini_api_key") or "").strip()
@@ -412,67 +537,122 @@ def test_ai_role():
             ), 400
         try:
             test_client = genai.Client(api_key=api_key)
+            target_model = submitted_model if (submitted_model and submitted_model != "auto") else ""
+            if not target_model:
+                saved_model = (getattr(current_user, attrs["model"], None) or "").strip()
+                if saved_model and saved_model != "auto" and getattr(current_user, attrs["provider"], None) == "gemini":
+                    target_model = saved_model
+                else:
+                    from ai_service import _get_ordered_gemini_models, _key_fingerprint
+
+                    discovered = _get_ordered_gemini_models(test_client, _key_fingerprint(api_key))
+                    target_model = discovered[0] if discovered else "gemini-2.5-flash"
             test_client.models.generate_content(
-                model="gemini-3.5-flash-lite",
+                model=target_model,
                 contents="Reply with OK",
                 config=types.GenerateContentConfig(max_output_tokens=5),
             )
-            return jsonify({"status": "success", "message": "Gemini key verified successfully."})
+            return jsonify({"status": "success", "message": f"Gemini ({target_model}) verified successfully."})
         except Exception as e:
             current_app.logger.warning("[settings.test_ai_role] Gemini failed: %s", e)
             return jsonify(
                 {"status": "error", "message": f"Gemini verification failed: {str(e)}"}
             ), 400
 
-    account_id = (data.get("cf_account_id") or "").strip()
-    api_token = (data.get("cf_api_token") or "").strip()
-    if not account_id:
-        enc_acct = getattr(current_user, attrs["cf_acct"], None)
-        account_id = decrypt_secret(enc_acct) or "" if enc_acct else ""
-    if not api_token:
-        enc_tok = getattr(current_user, attrs["cf_tok"], None)
-        api_token = decrypt_secret(enc_tok) or "" if enc_tok else ""
+    if provider == "cloudflare":
+        account_id = (data.get("cf_account_id") or "").strip()
+        api_token = (data.get("cf_api_token") or "").strip()
+        if not account_id:
+            enc_acct = getattr(current_user, attrs["cf_acct"], None)
+            account_id = decrypt_secret(enc_acct) or "" if enc_acct else ""
+        if not api_token:
+            enc_tok = getattr(current_user, attrs["cf_tok"], None)
+            api_token = decrypt_secret(enc_tok) or "" if enc_tok else ""
 
-    if not account_id or not api_token:
+        if not account_id or not api_token:
+            return jsonify(
+                {"status": "error", "message": "Please enter or save both Account ID and API Token first."}
+            ), 400
+
+        target_model = submitted_model or (
+            getattr(current_user, attrs["model"], None) if getattr(current_user, attrs["provider"], None) == "cloudflare" else None
+        ) or _default_model_for("cloudflare", role)
+
+        url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{target_model}"
+        try:
+            res = requests.post(
+                url,
+                headers={
+                    "Authorization": f"Bearer {api_token}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "messages": [{"role": "user", "content": "Reply with OK"}],
+                    "max_tokens": 5,
+                },
+                timeout=20,
+            )
+            if res.status_code != 200:
+                return jsonify(
+                    {
+                        "status": "error",
+                        "message": f"Cloudflare verification failed (HTTP {res.status_code}).",
+                    }
+                ), 400
+            return jsonify(
+                {"status": "success", "message": f"Cloudflare Workers AI ({target_model}) verified successfully."}
+            )
+        except Exception as e:
+            current_app.logger.warning("[settings.test_ai_role] Cloudflare failed: %s", e)
+            return jsonify(
+                {"status": "error", "message": f"Cloudflare verification failed: {str(e)}"}
+            ), 400
+
+    # openai_compatible
+    base_url = (data.get("oai_base_url") or data.get("base_url") or "").strip().rstrip("/")
+    if not base_url:
+        base_url = (getattr(current_user, attrs["oai_url"], None) or "").strip().rstrip("/")
+    oai_key = (data.get("oai_api_key") or data.get("api_key") or "").strip()
+    if not oai_key:
+        enc_oai = getattr(current_user, attrs["oai_key"], None)
+        oai_key = decrypt_secret(enc_oai) or "" if enc_oai else ""
+    target_model = submitted_model or (
+        getattr(current_user, attrs["model"], None) if getattr(current_user, attrs["provider"], None) == "openai_compatible" else None
+    ) or ""
+
+    if not base_url:
         return jsonify(
-            {"status": "error", "message": "Please enter or save both Account ID and API Token first."}
+            {"status": "error", "message": "Please enter or save a Base URL first."}
+        ), 400
+    if not target_model:
+        return jsonify(
+            {"status": "error", "message": "Please select or enter a model ID first."}
         ), 400
 
-    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/@cf/zai-org/glm-4.7-flash"
     try:
-        res = requests.post(
-            url,
-            headers={
-                "Authorization": f"Bearer {api_token}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "messages": [{"role": "user", "content": "Reply with OK"}],
-                "max_tokens": 5,
-            },
-            timeout=20,
+        from ai_service import _ask_openai_compatible
+
+        _ask_openai_compatible(
+            [{"role": "user", "content": "Reply with OK"}],
+            base_url=base_url,
+            api_key=oai_key,
+            model=target_model,
+            max_tokens=5,
         )
-        if res.status_code != 200:
-            return jsonify(
-                {
-                    "status": "error",
-                    "message": f"Cloudflare verification failed (HTTP {res.status_code}).",
-                }
-            ), 400
         return jsonify(
-            {"status": "success", "message": "Cloudflare Workers AI verified successfully."}
+            {"status": "success", "message": f"OpenAI-Compatible ({target_model}) verified successfully."}
         )
     except Exception as e:
-        current_app.logger.warning("[settings.test_ai_role] Cloudflare failed: %s", e)
+        current_app.logger.warning("[settings.test_ai_role] OpenAI-Compatible failed: %s", e)
         return jsonify(
-            {"status": "error", "message": f"Cloudflare verification failed: {str(e)}"}
+            {"status": "error", "message": f"OpenAI-Compatible verification failed: {str(e)}"}
         ), 400
 
 
 @settings_bp.route("/remove-ai-role", methods=["POST"])
 @login_required
 def remove_ai_role():
-    """Clear all saved API credentials for an AI role ('note' or 'router')."""
+    """Clear all saved API credentials and model selection for an AI role ('note' or 'router')."""
     data = request.get_json(silent=True) or {}
     role = data.get("role")
     if role not in {"note", "router"}:
@@ -484,6 +664,9 @@ def remove_ai_role():
         setattr(current_user, attrs["gemini"], None)
         setattr(current_user, attrs["cf_acct"], None)
         setattr(current_user, attrs["cf_tok"], None)
+        setattr(current_user, attrs["model"], None)
+        setattr(current_user, attrs["oai_url"], None)
+        setattr(current_user, attrs["oai_key"], None)
         db.session.commit()
         return jsonify(
             {"status": "success", "message": f"{role_label} credentials removed."}

@@ -163,3 +163,147 @@ def test_generate_meta_data_skips_notes_without_user_keys(app, db, user, monkeyp
     monkeypatch.setattr("app.jobs.get_meta_data", fake_get_meta)
     generate_meta_data(app)
     assert called is False
+
+
+def test_user_has_role_configured_openai_compatible(app):
+    from types import SimpleNamespace
+    import ai_service
+
+    incomplete = SimpleNamespace(
+        note_ai_provider="openai_compatible",
+        note_oai_base_url="http://localhost:11434/v1",
+        note_ai_model="",
+        note_oai_key_encrypted=None,
+    )
+    complete_local = SimpleNamespace(
+        note_ai_provider="openai_compatible",
+        note_oai_base_url="http://localhost:11434/v1",
+        note_ai_model="llama3.2",
+        note_oai_key_encrypted=None,
+    )
+    assert ai_service.user_has_role_configured(incomplete, "note") is False
+    assert ai_service.user_has_role_configured(complete_local, "note") is True
+
+
+def test_pinned_gemini_model_does_not_fallback_on_error(app, monkeypatch):
+    from types import SimpleNamespace
+    import ai_service
+    from app.settings.crypto import encrypt_secret
+
+    called_models = []
+
+    class FakeModels:
+        def generate_content(self, model, contents, config=None):
+            called_models.append(model)
+            raise RuntimeError("model unavailable")
+
+        def list(self):
+            return [
+                SimpleNamespace(
+                    name="models/gemini-2.5-pro",
+                    supported_actions=["generateContent"],
+                ),
+                SimpleNamespace(
+                    name="models/gemini-2.5-flash",
+                    supported_actions=["generateContent"],
+                ),
+            ]
+
+    class FakeClient:
+        def __init__(self, api_key=None):
+            self.models = FakeModels()
+
+    monkeypatch.setattr(ai_service.genai, "Client", FakeClient)
+
+    with app.app_context():
+        pinned_user = SimpleNamespace(
+            note_ai_provider="gemini",
+            note_gemini_key_encrypted=encrypt_secret("AIza-pinned-test"),
+            note_ai_model="gemini-2.5-flash",
+            default_practice_count=10,
+        )
+        res = ai_service.ask_gemini("hello", "summarize", user=pinned_user)
+        assert ai_service.is_ai_error(res)
+        assert called_models == ["gemini-2.5-flash"]
+
+        called_models.clear()
+        auto_user = SimpleNamespace(
+            note_ai_provider="gemini",
+            note_gemini_key_encrypted=encrypt_secret("AIza-auto-test"),
+            note_ai_model="auto",
+            default_practice_count=10,
+        )
+        ai_service.ask_gemini("hello", "summarize", user=auto_user)
+        assert len(called_models) == 2
+
+
+def test_openai_compatible_router_and_actions(app, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    import ai_service
+
+    posted_payloads = []
+
+    class FakeResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = json.dumps(payload)
+
+        def json(self):
+            return self._payload
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        json_body = json or {}
+        posted_payloads.append((url, headers, json_body))
+        # Simulate HTTP 422 rejection of response_format on first attempt for router
+        if "response_format" in json_body and len(posted_payloads) == 1:
+            return FakeResp(422, {"error": "response_format unsupported"})
+        if "Respond ONLY" in json_body["messages"][0].get("content", ""):
+            content = '{"action": ["chat"], "content": ["hello world"]}'
+        elif "flashcard" in json_body["messages"][0].get("content", "").lower():
+            content = '[{"question": "Q1", "answer": "A1"}]'
+        else:
+            content = '{"title": "Test Title", "tags": ["test"], "content": "Note body"}'
+        return FakeResp(
+            200,
+            {"choices": [{"message": {"content": content}}]},
+        )
+
+    monkeypatch.setattr(ai_service.requests, "post", fake_post)
+
+    user = SimpleNamespace(
+        router_ai_provider="openai_compatible",
+        router_oai_base_url="http://localhost:11434/v1/",
+        router_ai_model="llama3.2",
+        router_oai_key_encrypted=None,
+        note_ai_provider="openai_compatible",
+        note_oai_base_url="http://localhost:11434/v1",
+        note_ai_model="qwen2.5:14b",
+        note_oai_key_encrypted=None,
+        default_practice_count=5,
+        custom_ai_instructions="",
+    )
+
+    with app.app_context():
+        router_res = ai_service.ask_intent_router(
+            [{"role": "user", "contents": "hi"}],
+            username="alice",
+            chat_only=True,
+            user=user,
+        )
+        assert router_res == {"action": ["chat"], "content": ["hello world"]}
+        assert posted_payloads[0][0] == "http://localhost:11434/v1/chat/completions"
+        assert "response_format" in posted_payloads[0][2]
+        assert "response_format" not in posted_payloads[1][2]
+
+        posted_payloads.clear()
+        note_res = ai_service.ask_gemini("make note", "create_note", user=user)
+        assert json.loads(note_res)["title"] == "Test Title"
+        assert posted_payloads[0][2]["model"] == "qwen2.5:14b"
+
+        cards_res = ai_service.ask_gemini("make flashcards", "create_flashcards", count=1, user=user)
+        assert cards_res == [{"question": "Q1", "answer": "A1"}]
+
+        html_out, md_out = ai_service.ask_gemini("summarize this", "note_action", user=user)
+        assert isinstance(html_out, str) and isinstance(md_out, str) and len(md_out) > 0

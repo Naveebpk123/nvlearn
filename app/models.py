@@ -41,12 +41,18 @@ class User(db.Model, UserMixin):
     note_gemini_key_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     note_cf_account_id_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     note_cf_api_token_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    note_ai_model: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    note_oai_base_url: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    note_oai_key_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     router_ai_provider: Mapped[str] = mapped_column(
         String(20), nullable=False, default="gemini", server_default="gemini"
     )
     router_gemini_key_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     router_cf_account_id_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     router_cf_api_token_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    router_ai_model: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    router_oai_base_url: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    router_oai_key_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     auto_metadata_enabled: Mapped[Optional[bool]] = mapped_column(
         Boolean, nullable=True, default=True
     )
