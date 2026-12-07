@@ -186,5 +186,10 @@ def upload_note_file():
 
     except Exception as e:
         db.session.rollback()
-        current_app.logger.error(f"[upload_note_file] Error: {e}")
-        return jsonify({"status": "error", "message": str(e)}), 500
+        current_app.logger.exception("[upload_note_file] Error: %s", e)
+        return jsonify(
+            {
+                "status": "error",
+                "message": "Something went wrong while processing your upload. Please try again.",
+            }
+        ), 500

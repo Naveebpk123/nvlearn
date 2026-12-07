@@ -82,6 +82,20 @@ const optionUpload = document.getElementById('optionUploadFile');
 const optionCamera = document.getElementById('optionCamera');
 const noteFileInput = document.getElementById('noteFileInput');
 
+function safeUiErrorMessage(raw, fallback = 'Request failed. Please check your connection and try again.') {
+    if (typeof raw !== 'string') return fallback;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 240 || /[\r\n]/.test(trimmed)) return fallback;
+    if (
+        /(Traceback|ImportError|ModuleNotFoundError|TypeError|ValueError|KeyError|RuntimeError|AttributeError|SQLAlchemyError|OperationalError|Exception:|File\s+"|<html|<body|Unexpected token|Failed to fetch)/i.test(trimmed) ||
+        /[A-Za-z]:\\/.test(trimmed) ||
+        /\/(?:Users|home|var|app|usr|opt)\//.test(trimmed)
+    ) {
+        return fallback;
+    }
+    return trimmed;
+}
+
 /**
  * Creates and displays a dynamic floating notification alert.
  * Auto-dismisses after 3 seconds or on close button click.
@@ -89,10 +103,14 @@ const noteFileInput = document.getElementById('noteFileInput');
  * @param {string} category - Alert category ('success', 'error', 'info').
  */
 async function flash(text = '', category = 'success') {
+    const displayText =
+        category === 'error'
+            ? safeUiErrorMessage(text, 'Something went wrong. Please try again.')
+            : text;
     const flashAlert = document.createElement('div');
     flashAlert.classList.add('alert', `alert-${category}`);
     const flashMsg = document.createElement('span');
-    flashMsg.innerText = text;
+    flashMsg.innerText = displayText;
     const flashCloseBtn = document.createElement('button');
     flashCloseBtn.classList.add('flashCloseBtn');
     flashCloseBtn.innerText = 'X';
@@ -1244,9 +1262,9 @@ if (optionUpload && noteFileInput) {
                 body: formData
             });
 
-            const data = await response.json();
+            const data = await response.json().catch(() => ({}));
 
-            if (data.status === 'success') {
+            if (response.ok && data.status === 'success') {
                 const mdContent = data.md_content || '';
                 const diagramRegex = /\/diagram_image\/(\d+)\.png/g;
                 const matches = Array.from(mdContent.matchAll(diagramRegex));
@@ -1537,9 +1555,9 @@ if (optionUpload && noteFileInput) {
                 signal: controller.signal
             });
             clearTimeout(timeoutId);
-            const data = await response.json();
+            const data = await response.json().catch(() => ({}));
 
-            if (data.status === 'success') {
+            if (response.ok && data.status === 'success') {
                 flash('Note created. Redirecting…', 'success');
                 setTimeout(() => {
                     window.location.href = `/edit/${data.note_id}`;
@@ -1664,7 +1682,13 @@ chatInput?.addEventListener('keydown', async function (e) {
             clearTimeout(timeoutId);
             const aiResponse = await response.json().catch(() => ({}));
             if (!response.ok) {
-                flash(aiResponse.message || `AI request failed with status ${response.status}`, 'error');
+                flash(
+                    safeUiErrorMessage(
+                        aiResponse.message || aiResponse.error || aiResponse.msg,
+                        'Request failed. Please check your connection and try again.'
+                    ),
+                    'error'
+                );
                 return;
             }
 
@@ -1958,7 +1982,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ username: newUsername }),
                 });
-                const data = await res.json();
+                const data = await res.json().catch(() => ({}));
                 if (!res.ok || data.status !== 'success') {
                     flash(data.message || 'Could not update username.', 'error');
                 } else {
@@ -1978,7 +2002,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ email: newEmail }),
                     });
-                    const data = await res.json();
+                    const data = await res.json().catch(() => ({}));
                     if (!res.ok || data.status !== 'success') {
                         flash(data.message || 'Could not request email change.', 'error');
                     } else if (data.requires_verification === false) {
@@ -2004,7 +2028,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         confirm_password: confirmPasswordInput?.value || '',
                     }),
                 });
-                const data = await res.json();
+                const data = await res.json().catch(() => ({}));
                 if (!res.ok || data.status !== 'success') {
                     flash(data.message || 'Could not update password.', 'error');
                 } else {
@@ -2032,7 +2056,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ code }),
             });
-            const data = await res.json();
+            const data = await res.json().catch(() => ({}));
             if (!res.ok || data.status !== 'success') {
                 flash(data.message || 'Invalid verification code.', 'error');
                 return;
@@ -2198,7 +2222,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload),
                 });
-                const data = await res.json();
+                const data = await res.json().catch(() => ({}));
                 if (!res.ok || !data.ok) {
                     flash(data.error || data.message || 'Could not fetch models.', 'error');
                     return;
@@ -2273,7 +2297,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload),
                 });
-                const data = await res.json();
+                const data = await res.json().catch(() => ({}));
                 if (!res.ok || data.status !== 'success') {
                     flash(data.message || 'Could not save AI settings.', 'error');
                     return;
@@ -2330,7 +2354,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(buildRolePayload()),
                 });
-                const data = await res.json();
+                const data = await res.json().catch(() => ({}));
                 if (!res.ok || data.status !== 'success') {
                     flash(data.message || 'Verification failed.', 'error');
                 } else {
@@ -2352,7 +2376,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ role }),
                 });
-                const data = await res.json();
+                const data = await res.json().catch(() => ({}));
                 if (!res.ok || data.status !== 'success') {
                     flash(data.message || 'Could not remove AI credentials.', 'error');
                     return;
@@ -2477,7 +2501,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     ai_context_window: contextWindowPayload,
                 }),
             });
-            const data = await res.json();
+            const data = await res.json().catch(() => ({}));
             if (!res.ok || data.status !== 'success') {
                 flash(data.message || 'Could not save AI preferences.', 'error');
                 return;
@@ -2539,7 +2563,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         smtp_app_password: (smtpPasswordInput?.value || '').trim(),
                     }),
                 });
-                const data = await res.json();
+                const data = await res.json().catch(() => ({}));
                 flash(data.message || (res.ok ? 'SMTP connection verified.' : 'SMTP test failed.'), res.ok && data.status === 'success' ? 'success' : 'error');
             } catch (err) {
                 console.error('[setup] test SMTP error:', err);
@@ -2592,7 +2616,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         smtp_app_password: (smtpPasswordInput?.value || '').trim(),
                     }),
                 });
-                const data = await res.json();
+                const data = await res.json().catch(() => ({}));
                 flash(data.message || (res.ok ? 'SMTP connection verified.' : 'SMTP test failed.'), res.ok && data.status === 'success' ? 'success' : 'error');
             } catch (err) {
                 console.error('[settings] test SMTP error:', err);
@@ -2618,7 +2642,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         confirm_admin_password: adminConfirmInput?.value || '',
                     }),
                 });
-                const data = await res.json();
+                const data = await res.json().catch(() => ({}));
                 if (!res.ok || data.status !== 'success') {
                     flash(data.message || 'Could not save instance settings.', 'error');
                     return;

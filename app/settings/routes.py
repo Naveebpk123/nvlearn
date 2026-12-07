@@ -404,6 +404,25 @@ def fetch_role_models():
             enc_oai = getattr(current_user, attrs["oai_key"], None)
             api_key = decrypt_secret(enc_oai) or "" if enc_oai else ""
 
+    if provider == "gemini" and not api_key:
+        return jsonify(
+            {
+                "ok": False,
+                "status": "error",
+                "error": "Please enter or save a Gemini API key first.",
+                "message": "Please enter or save a Gemini API key first.",
+            }
+        ), 400
+    if provider == "openai_compatible" and not base_url:
+        return jsonify(
+            {
+                "ok": False,
+                "status": "error",
+                "error": "Base URL is required to fetch OpenAI-compatible models.",
+                "message": "Base URL is required to fetch OpenAI-compatible models.",
+            }
+        ), 400
+
     try:
         from ai_service import fetch_provider_models
 
@@ -415,11 +434,12 @@ def fetch_role_models():
         )
         return jsonify({"ok": True, "status": "success", "models": models})
     except Exception as e:
-        current_app.logger.warning(
+        current_app.logger.exception(
             "[settings.fetch_role_models] %s/%s failed: %s", role, provider, e
         )
+        err_msg = "Unable to fetch models from the provider. Please check your credentials and endpoint URL."
         return jsonify(
-            {"ok": False, "status": "error", "error": str(e), "message": str(e)}
+            {"ok": False, "status": "error", "error": err_msg, "message": err_msg}
         ), 400
 
 
@@ -558,9 +578,12 @@ def test_ai_role():
             )
             return jsonify({"status": "success", "message": f"Gemini ({target_model}) verified successfully."})
         except Exception as e:
-            current_app.logger.warning("[settings.test_ai_role] Gemini failed: %s", e)
+            current_app.logger.exception("[settings.test_ai_role] Gemini failed: %s", e)
             return jsonify(
-                {"status": "error", "message": f"Gemini verification failed: {str(e)}"}
+                {
+                    "status": "error",
+                    "message": "Connection test failed. Please verify your credentials, endpoint URL, and selected model, then try again.",
+                }
             ), 400
 
     if provider == "cloudflare":
@@ -597,19 +620,27 @@ def test_ai_role():
                 timeout=20,
             )
             if res.status_code != 200:
+                current_app.logger.warning(
+                    "[settings.test_ai_role] Cloudflare returned HTTP %s: %s",
+                    res.status_code,
+                    res.text[:200],
+                )
                 return jsonify(
                     {
                         "status": "error",
-                        "message": f"Cloudflare verification failed (HTTP {res.status_code}).",
+                        "message": "Connection test failed. Please verify your credentials, endpoint URL, and selected model, then try again.",
                     }
                 ), 400
             return jsonify(
                 {"status": "success", "message": f"Cloudflare Workers AI ({target_model}) verified successfully."}
             )
         except Exception as e:
-            current_app.logger.warning("[settings.test_ai_role] Cloudflare failed: %s", e)
+            current_app.logger.exception("[settings.test_ai_role] Cloudflare failed: %s", e)
             return jsonify(
-                {"status": "error", "message": f"Cloudflare verification failed: {str(e)}"}
+                {
+                    "status": "error",
+                    "message": "Connection test failed. Please verify your credentials, endpoint URL, and selected model, then try again.",
+                }
             ), 400
 
     # openai_compatible
@@ -647,9 +678,12 @@ def test_ai_role():
             {"status": "success", "message": f"OpenAI-Compatible ({target_model}) verified successfully."}
         )
     except Exception as e:
-        current_app.logger.warning("[settings.test_ai_role] OpenAI-Compatible failed: %s", e)
+        current_app.logger.exception("[settings.test_ai_role] OpenAI-Compatible failed: %s", e)
         return jsonify(
-            {"status": "error", "message": f"OpenAI-Compatible verification failed: {str(e)}"}
+            {
+                "status": "error",
+                "message": "Connection test failed. Please verify your credentials, endpoint URL, and selected model, then try again.",
+            }
         ), 400
 
 

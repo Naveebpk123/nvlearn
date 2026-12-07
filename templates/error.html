@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+
+{% block title %}{{ error_title | default('Error') }}{% endblock %}
+
+{% block content %}
+    <header>
+        <h1>{{ error_title | default('Something went wrong') }}</h1>
+    </header>
+    <p>{{ error_message | default('An unexpected server error occurred. Please try again.') }}</p>
+    <div class="action-buttons">
+        <a class="button" href="{{ url_for('main.home') }}">Go to Home</a>
+        <a class="button" href="{{ url_for('notes.notes') }}">View Notes</a>
+    </div>
+{% endblock %}

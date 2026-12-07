@@ -625,6 +625,13 @@ def _timeout_error_message(timeout: int) -> str:
     )
 
 
+def _key_fingerprint(api_key: str) -> str:
+    """Return a short non-reversible SHA-256 fingerprint for per-key caching."""
+    if not api_key:
+        return ""
+    return hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16]
+
+
 def _get_role_gemini_session(user=None, role="note"):
     """Return (genai.Client, key_fp) for the given role, or (None, None) if unconfigured."""
     resolved = _resolve_user(user)
@@ -634,7 +641,7 @@ def _get_role_gemini_session(user=None, role="note"):
         try:
             personal_key = decrypt_secret(encrypted)
             if personal_key:
-                key_fp = hashlib.sha256(personal_key.encode("utf-8")).hexdigest()[:16]
+                key_fp = _key_fingerprint(personal_key)
                 timeout_ms = _get_user_ai_timeout(resolved) * 1000
                 try:
                     client = genai.Client(
@@ -815,7 +822,7 @@ def fetch_provider_models(
         if not api_key.strip():
             raise ValueError("Please enter or save a Gemini API key first.")
         key_clean = api_key.strip()
-        key_fp = hashlib.sha256(key_clean.encode("utf-8")).hexdigest()[:16]
+        key_fp = _key_fingerprint(key_clean)
         client = genai.Client(api_key=key_clean)
         discovered = _discover_gemini_models(client, key_fp)
         return [

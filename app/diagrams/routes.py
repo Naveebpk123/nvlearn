@@ -125,10 +125,15 @@ def get_diagram_data(diagram_id):
             }
         )
     except Exception as e:
-        current_app.logger.error(
+        current_app.logger.exception(
             "[get_diagram_data] Error for diagram_id=%s: %s", diagram_id, e
         )
-        return jsonify({"status": "error", "message": str(e)}), 500
+        return jsonify(
+            {
+                "status": "error",
+                "message": "Something went wrong while processing your request. Please try again.",
+            }
+        ), 500
 
 
 @bp.route("/cleanup_draft_diagrams", methods=["POST"])
@@ -149,5 +154,10 @@ def cleanup_draft_diagrams():
         return jsonify({"status": "success", "message": "Draft diagrams cleaned up."})
     except Exception as e:
         db.session.rollback()
-        current_app.logger.error("[cleanup_draft_diagrams] Error: %s", e)
-        return jsonify({"status": "error", "message": str(e)}), 500
+        current_app.logger.exception("[cleanup_draft_diagrams] Error: %s", e)
+        return jsonify(
+            {
+                "status": "error",
+                "message": "Something went wrong while processing your request. Please try again.",
+            }
+        ), 500

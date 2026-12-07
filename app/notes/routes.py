@@ -339,8 +339,13 @@ def mark_mermaid_pending():
         return jsonify({"status": "success"})
     except Exception as e:
         db.session.rollback()
-        current_app.logger.error("[mark_mermaid_pending] Error: %s", e)
-        return jsonify({"status": "error", "message": str(e)}), 500
+        current_app.logger.exception("[mark_mermaid_pending] Error: %s", e)
+        return jsonify(
+            {
+                "status": "error",
+                "message": "Something went wrong while processing your request. Please try again.",
+            }
+        ), 500
 
 
 @bp.route("/get_pending_mermaid_notes", methods=["GET"])

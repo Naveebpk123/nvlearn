@@ -1,7 +1,7 @@
 import logging
 import os
 
-from flask import Flask, redirect, request, url_for
+from flask import Flask, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user, login_user
 
 from .config import Config
@@ -148,6 +148,58 @@ def create_app(config_class=Config):
 
     from .jobs import start_scheduler
     start_scheduler(app)
+
+    def _wants_json_error() -> bool:
+        if request.path.startswith("/api/") or request.is_json:
+            return True
+        best = request.accept_mimetypes.best_match(["application/json", "text/html"])
+        return (
+            best == "application/json"
+            and request.accept_mimetypes[best] > request.accept_mimetypes["text/html"]
+        )
+
+    @app.errorhandler(400)
+    def handle_bad_request(err):
+        app.logger.warning("[http 400] %s %s", request.method, request.path)
+        msg = "Bad request. Please check your input and try again."
+        if _wants_json_error():
+            return jsonify({"error": True, "msg": msg, "message": msg}), 400
+        try:
+            return render_template("error.html", error_title="Bad Request", error_message=msg), 400
+        except Exception:
+            return msg, 400
+
+    @app.errorhandler(403)
+    def handle_forbidden(err):
+        app.logger.warning("[http 403] %s %s", request.method, request.path)
+        msg = "You do not have permission to access this resource."
+        if _wants_json_error():
+            return jsonify({"error": True, "msg": msg, "message": msg}), 403
+        try:
+            return render_template("error.html", error_title="Access Denied", error_message=msg), 403
+        except Exception:
+            return msg, 403
+
+    @app.errorhandler(404)
+    def handle_not_found(err):
+        msg = "The requested resource was not found."
+        if _wants_json_error():
+            return jsonify({"error": True, "msg": msg, "message": msg}), 404
+        try:
+            return render_template("404.html"), 404
+        except Exception:
+            return msg, 404
+
+    @app.errorhandler(500)
+    def handle_internal_error(err):
+        app.logger.exception("[http 500] Unhandled error on %s %s: %s", request.method, request.path, err)
+        msg = "An unexpected server error occurred. Please try again."
+        if _wants_json_error():
+            return jsonify({"error": True, "msg": msg, "message": msg}), 500
+        try:
+            return render_template("error.html", error_title="Server Error", error_message=msg), 500
+        except Exception:
+            return msg, 500
 
     return app
 

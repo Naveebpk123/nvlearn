@@ -50,8 +50,11 @@ def test_smtp_connection(smtp_email: str, app_password: str) -> tuple[bool, str]
             server.login(smtp_email, app_password)
         return True, "SMTP connection verified."
     except Exception as e:
-        logger.warning("[test_smtp_connection] SMTP test failed: %s", e)
-        return False, str(e)
+        logger.exception("[test_smtp_connection] SMTP test failed: %s", e)
+        return (
+            False,
+            "SMTP connection test failed. Please check your email address, App Password, and network connection.",
+        )
 
 
 def send_email(

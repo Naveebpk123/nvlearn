@@ -357,3 +357,121 @@ def test_settings_ai_response_timeout_save_and_validation(logged_in_client, db, 
     chat_resp = logged_in_client.get("/ai-chat")
     assert chat_resp.status_code == 200
     assert b"window.NVLEARN_AI_TIMEOUT_SECONDS = 300;" in chat_resp.data
+
+
+def test_settings_test_ai_role_gemini_succeeds(logged_in_client, monkeypatch):
+    from types import SimpleNamespace
+
+    class FakeModels:
+        def list(self):
+            return [
+                SimpleNamespace(
+                    name="models/gemini-2.5-flash",
+                    supported_actions=["generateContent"],
+                )
+            ]
+
+        def generate_content(self, model, contents, config=None):
+            assert model == "gemini-2.5-flash"
+            return SimpleNamespace(text="OK")
+
+    class FakeClient:
+        def __init__(self, api_key=None):
+            self.models = FakeModels()
+
+    monkeypatch.setattr("app.settings.routes.genai.Client", FakeClient)
+
+    resp = logged_in_client.post(
+        "/settings/test-ai-role",
+        json={
+            "role": "note",
+            "provider": "gemini",
+            "gemini_api_key": "AIza-fake-gemini-key",
+            "model": "auto",
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["status"] == "success"
+    assert "gemini-2.5-flash" in data["message"]
+
+
+def test_settings_endpoints_mask_raw_exceptions(logged_in_client, monkeypatch):
+    import ai_service
+    import app.settings.routes as settings_routes
+
+    sensitive = r"ImportError: cannot import '_x' from C:\Users\secret\nvlearn\ai_service.py"
+
+    def raise_sensitive(*args, **kwargs):
+        raise RuntimeError(sensitive)
+
+    monkeypatch.setattr(ai_service, "fetch_provider_models", raise_sensitive)
+    fetch_resp = logged_in_client.post(
+        "/settings/fetch-role-models",
+        json={
+            "role": "note",
+            "provider": "openai_compatible",
+            "base_url": "http://localhost:11434/v1",
+        },
+    )
+    assert fetch_resp.status_code == 400
+    fetch_data = fetch_resp.get_json()
+    assert fetch_data["ok"] is False
+    assert "ImportError" not in fetch_data["error"]
+    assert "C:\\Users" not in fetch_data["error"]
+    assert "secret" not in fetch_data["error"]
+
+    class BrokenClient:
+        def __init__(self, api_key=None):
+            raise RuntimeError(sensitive)
+
+    monkeypatch.setattr(settings_routes.genai, "Client", BrokenClient)
+    gem_resp = logged_in_client.post(
+        "/settings/test-ai-role",
+        json={
+            "role": "note",
+            "provider": "gemini",
+            "gemini_api_key": "AIza-broken-key",
+        },
+    )
+    assert gem_resp.status_code == 400
+    gem_msg = gem_resp.get_json()["message"]
+    assert "ImportError" not in gem_msg
+    assert "C:\\Users" not in gem_msg
+    assert "Connection test failed" in gem_msg
+
+    monkeypatch.setattr(settings_routes.requests, "post", raise_sensitive)
+    cf_resp = logged_in_client.post(
+        "/settings/test-ai-role",
+        json={
+            "role": "note",
+            "provider": "cloudflare",
+            "cf_account_id": "acct-123",
+            "cf_api_token": "tok-123",
+        },
+    )
+    assert cf_resp.status_code == 400
+    cf_msg = cf_resp.get_json()["message"]
+    assert "ImportError" not in cf_msg
+    assert "C:\\Users" not in cf_msg
+    assert "Connection test failed" in cf_msg
+
+    monkeypatch.setattr(ai_service, "_ask_openai_compatible", raise_sensitive)
+    oai_resp = logged_in_client.post(
+        "/settings/test-ai-role",
+        json={
+            "role": "note",
+            "provider": "openai_compatible",
+            "oai_base_url": "http://localhost:11434/v1",
+            "model": "llama3.2",
+        },
+    )
+    assert oai_resp.status_code == 400
+    oai_msg = oai_resp.get_json()["message"]
+    assert "ImportError" not in oai_msg
+    assert "C:\\Users" not in oai_msg
+    assert "Connection test failed" in oai_msg
+
+    not_found_api = logged_in_client.get("/api/nonexistent-endpoint")
+    assert not_found_api.status_code == 404
+    assert not_found_api.get_json()["error"] is True
