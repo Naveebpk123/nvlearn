@@ -26,10 +26,10 @@ In short: NVLearn helps a learner move from passive note storage to active revis
   - **Multi-User Mode**: account registration and login with password hashing, toggleable 6-digit Gmail OTP verification (`require_email_confirmation`), password visibility toggles, `/logout` session sign-out, and admin **Instance & Account Mode** controls in Settings.
 - **Strict BYOK & Role-Based AI Configuration**:
   - Zero server-side default AI keys; users configure personal credentials in **Settings → AI & API Key** (`/settings#ai`), encrypted at rest with Fernet (`SECRET_KEY`).
-  - Independent provider selection (**Google Gemini** or **Cloudflare Workers AI**, with no cross-provider fallback) across two roles:
-    - **Note & Study Engine**: powers note generation, NVLearn AI chat responses, quizzes, flashcards, OCR diagram extraction, and background note metadata.
-    - **Intent Router**: powers query intent classification and action routing in NVLearn AI.
-  - Dynamic Gemini model discovery via `client.models.list()` (6-hour per-key cache, task-aware tier/version sorting) and thread-safe per-key rate-limit blacklisting (`PerDay` / `limit: 0` blacklisted until midnight PT; `PerMinute` cooled down for 65s).
+  - Independent provider and model selection (**Google Gemini**, **Cloudflare Workers AI**, and **OpenAI-compatible** endpoints such as local Ollama `http://localhost:11434/v1`, OpenRouter, Groq, or LM Studio, with no cross-provider fallback) across two roles:
+    - **Note & Study Engine**: powers note creation/editing, NVLearn AI chat responses, flashcards, quizzes, post-upload note formatting (`format_note_content`), OCR diagram region localization (`detect_regions`, which requires **Google Gemini** when processing scanned PDFs/camera photos, with `pytesseract` fallback), and background note metadata/title generation.
+    - **Intent Router**: powers user intent classification, search topic extraction, and multi-action routing (`ask_intent_router`).
+  - Explicit per-role model selection (`Fetch Models` via `/v1/models` or `client.models.list()`), optional Gemini `"auto"` quota-rolling mode (6-hour per-key cache and thread-safe per-key rate-limit blacklisting: `PerDay` / `limit: 0` until midnight PT, `PerMinute` for 65s), plus per-user **AI Response Timeout** (`15–600s`, default `180s`) and **Context Window** (`2,048–131,072` tokens, default `6,000`).
 - Personal note CRUD workflow:
   - create notes
   - edit notes
@@ -51,9 +51,9 @@ In short: NVLearn helps a learner move from passive note storage to active revis
   - Splits PDFs, DOCX files, and camera photos into ordered `Region(text | diagram)` blocks in human reading order so diagrams sit **inline** where they appeared on the page rather than being appended at the end.
   - **Digital PDFs**: Deterministic `pymupdf` (`get_text("dict")`) extraction of text blocks, raster images, and clustered vector drawings (`>60×60 pt`), sorted using spanning-band and vertical column-gutter detection so multi-column papers and full-width figures never interleave.
   - **DOCX Files**: Sequential `word/document.xml` traversal preserving inline images (`a:blip` / `v:imagedata`, skipping duplicate `<mc:Fallback>` blocks) and converting Word tables (`w:tbl`) into Markdown pipe tables.
-  - **Camera Multi-Photo & Scanned Pages**: EXIF-transposed photos and 200 DPI scanned PDF pages are packed via **dynamic byte-budget batching** (up to **19 MB base64 per Gemini Vision request**, 1 MB under the 20 MB ceiling; up to **45 MB** client camera cap / **50 MB** server upload limit—removing the old 8-photo count cap). Gemini Vision (`detect_regions`, `max_output_tokens=32768`) detects `box_2d` coordinates (`0–1000`) for hand-drawn sketches or printed diagrams and transcribes handwritten/printed text & LaTeX in one pass; `Pillow` crops each diagram with 15px padding inline, with recursive half-batch splitting and `pytesseract` fallback on error.
+  - **Camera Multi-Photo & Scanned Pages**: EXIF-transposed photos and 200 DPI scanned PDF pages are packed via **dynamic byte-budget batching** (up to **19 MB base64 per vision request**, 1 MB under the 20 MB ceiling; up to **45 MB** client camera cap / **50 MB** server upload limit—removing the old 8-photo count cap). Multimodal OCR (`detect_regions`, `max_output_tokens=32768`) runs via the **Note & Study Engine** when **Google Gemini** is selected to detect `box_2d` coordinates (`0–1000`) and transcribe handwritten/printed text & LaTeX in one pass; `Pillow` crops each diagram with 15px padding inline, with recursive half-batch splitting and `pytesseract` fallback when unavailable or on error.
 - **AI Post-Formatting Polish**:
-  - `format_note_content` runs a text-only Gemini pass that cleans up paragraph walls, headings, lists, and tables while keeping `%%__DIAGRAM_N__%%` placeholders anchored in place (guarded by placeholder-preservation, invented-ID rejection, and a 5% word-drift tolerance). Any failure falls back to the extracted text, so uploads always succeed.
+  - `format_note_content` runs a text-only **Note & Study Engine** pass (using whichever provider—Gemini, Cloudflare, or OpenAI-compatible/Ollama—is configured for that role) that cleans up paragraph walls, headings, lists, and tables while keeping `%%__DIAGRAM_N__%%` placeholders anchored in place (guarded by placeholder-preservation, invented-ID rejection, and a 5% word-drift tolerance). Any failure falls back to the extracted text, so uploads always succeed.
 - AI-generated Mermaid diagrams for notes:
   - When creating a note, the AI can generate a Mermaid flowchart, sequence diagram, or other helpful visual when it improves the explanation.
   - When editing a note, users can ask the AI to add a new Mermaid diagram without changing existing diagram images or unrelated note content.
@@ -63,7 +63,7 @@ In short: NVLearn helps a learner move from passive note storage to active revis
   - This lets the AI use diagrams already embedded in a note as part of its understanding, rather than treating them as ignored attachments.
 - **Persistent AI Chat Sessions**:
   - Server-backed chat history (`ChatSession` / `ChatMessage`) with automatic AI-generated session titles (`rename_chat`), sidebar **Chats** modal, inline rename, and delete.
-  - Backend loads up to the last 50 messages and trims context to a 6,000-token budget (`MAX_CONTEXT_TOKENS`) before routing.
+  - Backend loads up to the last 50 messages and trims conversation history to fit inside the user's configured **Context Window** (`ai_context_window`, defaulting to `MAX_CONTEXT_TOKENS = 6,000` in `app/config.py`) while reserving headroom for system instructions and completion tokens.
 - **Universal Markdown & LaTeX Rendering**:
   - Math-protected Markdown rendering (`Marked.js` + `DOMPurify` on the client, `md_to_html` on the server) and Light/Dark typography styling (headings, tables, blockquotes, fenced code blocks) across AI chat, saved sessions, and flashcards.
 - AI note generation, search, edit-note actions, and ChromaDB-backed vector search (with improved search topic extraction).
@@ -87,8 +87,10 @@ In short: NVLearn helps a learner move from passive note storage to active revis
 - **MathJax v3** (vendored locally under `static/vendor/mathjax/` with `.woff` fonts for offline LaTeX rendering in chat and flashcards)
 - **ApexCharts** (vendored locally under `static/vendor/apexcharts/` for offline Practice Hub analytics)
 - **Draw.io** (`ui=kennedy` classic website UI with automatic light/dark theme sync and integrated toolbar **Vector Eraser (`E`)** next to **Freehand (`X`)** via `nvlearn-eraser.js`; supports self-hosted offline static bundle under `static/vendor/drawio/` via `scripts/install_drawio.py`, with automatic fallback to `embed.diagrams.net`) & Mermaid diagram syntax
-- **Cloudflare Workers AI** (BYOK role-based provider option: `@cf/meta/llama-3.3-70b-instruct-fp8-fast` with structured JSON schema output for the **Intent Router**, and `@cf/zai-org/glm-4.7-flash` / `@cf/openai/gpt-oss-20b` for the **Note & Study Engine**)
-- **Google Gemini API** (BYOK role-based provider option for the **Note & Study Engine** and/or **Intent Router** with dynamic `client.models.list()` discovery, task-aware tier sorting, per-key quota blacklisting, and Gemini Vision OCR/region localization)
+- **Role-Based BYOK AI (`ai_service.py`)** supporting **Note & Study Engine** and **Intent Router** across three providers:
+  - **Google Gemini API**: dynamic `client.models.list()` discovery, optional `"auto"` quota-rolling mode with per-key rate-limit cooldowns, explicit model selection, and multimodal vision OCR (`detect_regions`).
+  - **Cloudflare Workers AI**: REST API integration (`/accounts/<id>/ai/run/<model>`) with structured JSON schema output for **Intent Router** and selectable `@cf/...` or custom model IDs.
+  - **OpenAI-Compatible Endpoints** (`/v1/chat/completions` & `/v1/models`): local or hosted endpoints including **Ollama** (`http://localhost:11434/v1`), **LM Studio**, **OpenRouter**, **Groq**, and **vLLM** with optional API keys and automatic `response_format` schema fallback.
 - ChromaDB
 - GitHub Actions CI (`pytest`)
 - Gmail SMTP or another compatible SMTP email account
@@ -155,7 +157,7 @@ study-project/
 |   +-- settings/          # Profile, instance auth controls, role-based BYOK AI settings, Fernet crypto helpers
 |       +-- crypto.py      # SHA-256 + Fernet encrypt_secret / decrypt_secret
 |       +-- routes.py      # Settings UI + profile, role AI key, and instance auth endpoints
-+-- ai_service.py          # Strict BYOK role-based Gemini/Cloudflare routing + dynamic Gemini model discovery & cooldown blacklisting
++-- ai_service.py          # Strict BYOK role-based routing (Gemini, Cloudflare Workers AI, OpenAI-compatible) + model discovery & timeout handling
 +-- utils.py               # Pure helpers (math-protected md_to_html, 2FA codes, greetings)
 +-- forms.py               # Flask-WTF forms for notes, auth, and verification
 +-- prompts.py             # AI system prompts for chat, notes, flashcards, quizzes, metadata
@@ -176,14 +178,14 @@ study-project/
 |   +-- js/tiptap-bundle.js # Local offline-ready TipTap v3 + KaTeX + lowlight bundle
 |   +-- vendor/            # Vendored offline JS/font assets (marked, dompurify, mathjax, apexcharts, katex, optional drawio/)
 +-- templates/             # Jinja templates
-+-- tests/                 # Pytest suite (~125+ tests across 9 modules)
+|   +-- tests/             # Pytest suite (149 tests across 9 modules)
 ```
 
 ## Requirements
 
 Install Python 3.10 or newer. Python 3.11+ is recommended.
 
-Only Python and a `SECRET_KEY` in `.env` are required to boot NVLearn. Personal AI API keys (Google Gemini and/or Cloudflare Workers AI) and optional Gmail SMTP credentials are configured directly in the browser via `/setup` and **Settings** (`/settings#ai`).
+Only Python and a `SECRET_KEY` in `.env` are required to boot NVLearn. Personal AI credentials (**Google Gemini**, **Cloudflare Workers AI**, and/or **OpenAI-compatible** endpoints such as local Ollama) and optional Gmail SMTP credentials are configured directly in the browser via `/setup` and **Settings** (`/settings#ai`).
 
 ## Installation Guide
 
@@ -307,42 +309,55 @@ NVLearn runs strictly in **Bring-Your-Own-Key (BYOK)** mode — there are no ser
   > **Warning:** Do not rotate or delete `SECRET_KEY` after saving API keys or SMTP credentials in the database, or existing encrypted values will no longer decrypt and will need to be re-entered in Settings.
 
 - **`EMAIL` and `APP_PASSWORD` (Optional Fallbacks)**: Only used if Gmail SMTP credentials are not configured through the browser via `/setup` or **Settings → Profile → Instance & Account Mode**. If using Gmail, generate a 16-character Google App Password (with 2FA enabled) rather than your main Google password. `email_service.py` connects to `smtp.gmail.com` on port `587` (`STARTTLS`).
+- **`AI_REQUEST_TIMEOUT` and `MAX_CONTEXT_TOKENS` (Optional Defaults)**: Global fallback defaults read by `app/config.py` (`180` seconds and `6,000` tokens respectively) before per-user overrides are configured in **Settings → AI & API Key**.
 
 ### Configuring AI API Keys in Settings (`/settings#ai`)
 
-AI credentials are configured per user in **Settings → AI & API Key** (`/settings#ai`) and stored encrypted in `notes.db`. When visiting `/ai-chat` with either role unconfigured, NVLearn displays a warning banner indicating which role still needs credentials.
+AI credentials, selected models, response timeouts, and context windows are configured per user in **Settings → AI & API Key** (`/settings#ai`) and stored encrypted in `notes.db`. When visiting `/ai-chat` with either role unconfigured, NVLearn displays a warning banner indicating which role still needs credentials.
 
 Each user configures two independent AI roles (with **no cross-provider fallback** between them):
 
-1. **Note & Study Engine** — Powers note generation, NVLearn AI chat responses, quizzes, flashcards, OCR diagram extraction, and background note title & tag generation (`app/jobs.py`).
-2. **Intent Router** — Powers query intent classification and multi-action routing (`ask_intent_router`) in NVLearn AI.
+1. **Note & Study Engine** — Powers note creation/editing, NVLearn AI chat responses, flashcards, quizzes, post-upload note formatting (`format_note_content`), OCR diagram extraction (`detect_regions`, which requires Google Gemini), and background note title & tag generation (`app/jobs.py`).
+2. **Intent Router** — Powers query intent classification, search topic extraction, and multi-action routing (`ask_intent_router`) in NVLearn AI.
 
-Each role card has its own **Provider Dropdown** (**Google Gemini** or **Cloudflare Workers AI**), masked credential inputs, **Test Connection**, and **Remove** actions.
+Each role card has its own **Provider Dropdown** (**Google Gemini**, **Cloudflare Workers AI**, or **OpenAI-Compatible**), explicit **Model** selector (with **Fetch Models** and custom model ID input), masked credential inputs, **Test Connection**, and **Remove** actions.
 
-#### Obtaining a Google Gemini API Key
+Under **Study & Metadata Preferences**, you can also configure:
+- **AI Response Timeout (seconds)**: `15–600s` (default `180s`). Applies to backend provider calls, `/ai-response`, and Draw.io/Mermaid conversions.
+- **Context Window (tokens)**: `2,048–131,072` tokens (default `6,000`, with quick-select chips for `4,096`, `8,192`, `16,384`, `32,768`, `65,536`).
+
+#### Connecting Google Gemini
 
 1. Open [Google AI Studio](https://aistudio.google.com/) and create an API key.
-2. Paste it into the **Note & Study Engine** and/or **Intent Router** card with **Google Gemini** selected, then click **Save** and **Test Connection**.
-3. Note: **OCR diagram extraction** (`detect_regions` for scanned PDFs and camera photos) requires **Google Gemini** selected in **Note & Study Engine**; if Cloudflare is selected for `Note & Study Engine`, image/OCR extraction will prompt you to switch to Gemini.
+2. Paste it into the **Note & Study Engine** and/or **Intent Router** card with **Google Gemini** selected, choose **`Auto (Best Available / Quota-Aware)`** or a specific discovered model via **Fetch Models**, then click **Save** and **Test Connection**.
+3. Note: Multimodal **OCR diagram extraction** (`detect_regions` for scanned PDFs and camera photos) requires **Google Gemini** selected in **Note & Study Engine**; otherwise uploads fall back to `pytesseract` / local text extraction.
 
 **Dynamic Gemini Model Discovery & Rate-Limit Blacklisting:**
 
-Instead of hardcoded model lists, `ai_service.py` calls `client.models.list()` per API key (cached for 6 hours per key fingerprint) and filters for text-capable `gemini-*` models supporting `generateContent`. Models are sorted dynamically by task tier and version (`prefer_lite=True` prioritizes Lite models for `Intent Router`, `metadata`, `batch_summary`, and `summarize`; `prefer_lite=False` prioritizes Flash/Pro models for heavy note, quiz, flashcard, and vision tasks). When a model returns a `429` rate limit, `ai_service.py` records a thread-safe per-key cooldown:
+When `"auto"` is selected, `ai_service.py` calls `client.models.list()` per API key (cached for 6 hours per key fingerprint) and filters for text-capable `gemini-*` models supporting `generateContent`. Models are sorted dynamically by task tier and version (`prefer_lite=True` prioritizes Lite models for `Intent Router`, `metadata`, `batch_summary`, and `summarize`; `prefer_lite=False` prioritizes Flash/Pro models for heavy note, quiz, flashcard, and vision tasks). When a pinned model (`!= "auto"`) is chosen, NVLearn uses only that exact model. In `"auto"` mode, `429` rate limits apply a thread-safe per-key cooldown:
 - `PerDay` / `limit: 0` quota errors blacklist that `(key, model)` pair until the next midnight Pacific Time (`00:00 PT`).
 - `PerMinute` / transient `429` errors apply a `65`-second cooldown and immediately move to the next available model.
 
-#### Obtaining Cloudflare Workers AI Credentials
+#### Connecting Cloudflare Workers AI
 
 1. Sign in to the [Cloudflare dashboard](https://dash.cloudflare.com/), open **AI → Workers AI → Use REST API**, and copy your **Account ID**.
 2. Select **Create a Workers AI API Token** (or create a custom token scoped to your account with **Workers AI - Read** and **Workers AI - Edit** permissions; [Cloudflare Workers AI REST API guide](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)).
-3. Select **Cloudflare Workers AI** in the **Intent Router** (`@cf/meta/llama-3.3-70b-instruct-fp8-fast` with structured JSON schema output) and/or **Note & Study Engine** (`@cf/zai-org/glm-4.7-flash` with `@cf/openai/gpt-oss-20b` fallback), paste your Account ID and API Token, and click **Save** + **Test Connection**.
+3. Select **Cloudflare Workers AI** in the **Intent Router** and/or **Note & Study Engine** card, pick a preset `@cf/...` model (or enter a custom model ID), paste your Account ID and API Token, and click **Save** + **Test Connection**.
+
+#### Connecting OpenAI-Compatible Endpoints (Ollama, LM Studio, OpenRouter, Groq)
+
+1. Select **OpenAI-Compatible** on the **Note & Study Engine** and/or **Intent Router** card.
+2. Enter a Base URL or click a 1-click preset chip (**Ollama**: `http://localhost:11434/v1`, **LM Studio**: `http://localhost:1234/v1`, **OpenRouter**: `https://openrouter.ai/api/v1`, or **Groq**: `https://api.groq.com/openai/v1`).
+3. Leave **API Key** blank for local servers (Ollama/LM Studio) or paste a provider key for hosted endpoints.
+4. Click **Fetch Models** to query `/v1/models` and select your model (or enter a custom model ID), then click **Save** and **Test Connection**.
+5. For local Ollama/reasoning models, increase **AI Response Timeout** (e.g. `180–300s`) and keep **Context Window** at or below your Ollama context length (`4,096` default on <24 GB VRAM) so system instructions are not truncated.
 
 ## Important Secret Notes
 
 - Never commit `.env` to Git.
 - `.env.example` is safe to commit because it contains only placeholders.
 - Keep your `SECRET_KEY` safe and unchanged once personal API keys or SMTP credentials are saved in `notes.db`.
-- API keys can incur usage costs depending on your Gemini or Cloudflare plan.
+- API keys can incur usage costs depending on your configured Gemini, Cloudflare, OpenRouter, or Groq plan.
 
 ## Running the App
 
@@ -436,19 +451,19 @@ flask db downgrade
 PDF, DOCX, and image/camera uploads are processed through the unified section-wise extraction pipeline in `app/services/extraction_service.py`, producing an ordered sequence of `Region(text | diagram)` blocks in human reading order:
 
 - **Digital PDFs** — `pymupdf` (`get_text("dict")`) extracts text blocks, raster images, and clustered vector drawings (`>60×60 pt`), sorted with spanning-band and vertical column-gutter detection so multi-column papers and full-width figures never interleave.
-- **Scanned PDFs & Camera Photos** — PDF pages with `< 30` non-whitespace characters (or `> 15%` garbled `\ufffd`) are rendered at **200 DPI**, and camera photos (with EXIF orientation transpose) are packed into **19 MB base64** batches (up to 45 MB client / 50 MB server limit, with no photo count cap). Gemini Vision (`detect_regions`, `max_output_tokens=32768`) detects `box_2d` coordinates (`0–1000`) for diagrams and transcribes text/LaTeX inline; `Pillow` crops each diagram with 15px padding, with recursive half-batch splitting and `pytesseract` fallback on error.
+- **Scanned PDFs & Camera Photos** — PDF pages with `< 30` non-whitespace characters (or `> 15%` garbled `\ufffd`) are rendered at **200 DPI**, and camera photos (with EXIF orientation transpose) are packed into **19 MB base64** batches (up to 45 MB client / 50 MB server limit, with no photo count cap). When **Google Gemini** is selected for the **Note & Study Engine**, multimodal OCR (`detect_regions`, `max_output_tokens=32768`) detects `box_2d` coordinates (`0–1000`) for diagrams and transcribes text/LaTeX inline; `Pillow` crops each diagram with 15px padding, with recursive half-batch splitting and `pytesseract` fallback when unavailable or on error.
 - **DOCX Files** — `word/document.xml` is walked sequentially to preserve inline images (`a:blip` / `v:imagedata`, skipping duplicate `<mc:Fallback>` blocks) and convert Word tables (`w:tbl`) into Markdown pipe tables.
 
 Extracted diagrams are saved as PNG `Diagram` records and inserted **inline** at their exact reading-order position as `![Diagram](/diagram_image/<id>.png)`, where they can be reopened in Draw.io or used as visual context for AI note actions.
 
 ## AI Note Formatting for Uploads
 
-Because `extraction_service.py` already places diagrams inline during extraction, `format_note_content` (`app/services/note_service.py`) runs a **text-only** Gemini formatting pass to polish paragraph walls, headings, lists, and tables before saving.
+Because `extraction_service.py` already places diagrams inline during extraction, `format_note_content` (`app/services/note_service.py`) runs a **text-only Note & Study Engine** formatting pass (using the configured Gemini, Cloudflare, or OpenAI-compatible provider) to polish paragraph walls, headings, lists, and tables before saving.
 
 ### What the pass does
 
 1. **Prepares the input** — each inline diagram URL (`![Diagram](/diagram_image/N.png)`) is replaced with a machine-parseable placeholder `%%__DIAGRAM_N__%%` (no image attachments are needed since diagrams are already positioned inline).
-2. **Calls Gemini** with the placeholder text using `NOTE_FORMATTING_PROMPT` (`prompts.py`) and the `format_note` action in `ask_gemini`.
+2. **Calls the Note & Study Engine** with the placeholder text using `NOTE_FORMATTING_PROMPT` (`prompts.py`) and the `format_note` action in `ask_gemini`.
 3. **Validates the output** — the returned markdown must:
    - Preserve every original placeholder in place (any missing ones are appended at the end)
    - Not introduce new placeholder IDs (invented ones are dropped on rehydration)
@@ -464,7 +479,7 @@ The pass is **gated** to keep AI cost and latency reasonable:
 | --- | --- |
 | No diagrams **and** note is under 800 characters | Skipped — no layout win |
 | Note exceeds 40,000 characters | Skipped — chunked formatting is future work |
-| Everything else | Runs the Gemini pass |
+| Everything else | Runs the Note & Study Engine formatting pass |
 
 Mermaid conversions (`/save_mermaid_notes`) are **not** reformatted — Mermaid content was already generated by the AI in the correct place, so a second pass would add cost with no benefit.
 
@@ -489,7 +504,7 @@ On your first visit, NVLearn redirects automatically to `/setup`:
 
 ### 2. Configure AI Keys (`/settings#ai`)
 
-Open **Settings → AI & API Key** (`/settings#ai`) to configure your **Note & Study Engine** and **Intent Router** providers (**Google Gemini** or **Cloudflare Workers AI**), test each connection, and set your study preferences (background metadata toggle, default practice count, and custom AI instructions).
+Open **Settings → AI & API Key** (`/settings#ai`) to configure your **Note & Study Engine** and **Intent Router** providers (**Google Gemini**, **Cloudflare Workers AI**, or **OpenAI-Compatible**), select or fetch models, test each connection, and set your study preferences (background metadata toggle, default practice count, **AI Response Timeout**, **Context Window**, and custom AI instructions).
 
 ### 3. Create Notes
 
@@ -497,11 +512,11 @@ Use `/add_note` to create notes manually. Notes support markdown-style content, 
 
 ### 4. Create and Edit Diagrams
 
-In the note editor, click the **Diagram** button in the TipTap editor toolbar to open the Draw.io editor modal. Create or design flowcharts, UML diagrams, or mind maps, and click **Save** inside Draw.io to insert the diagram directly into your note. You can click any existing diagram image inside your note at any time to re-open it in Draw.io and continue editing.
+In the note editor, click the **Diagram** button in the TipTap editor toolbar to open the Draw.io editor modal. Draw freehand sketches or design flowcharts, UML diagrams, and mind maps, and click **Save** inside Draw.io to insert the diagram directly into your note. You can click any existing diagram image inside your note at any time to re-open it in Draw.io and continue editing.
 
 ### 5. Import a PDF, DOCX, or Camera Photos
 
-Use the file-upload or Camera capture option when creating a note to import a PDF, DOCX, or multi-photo batch (up to 45 MB in the Camera modal / 50 MB on the server). NVLearn extracts text, tables, and inline diagrams in reading order—using Gemini Vision + Pillow cropping for scanned pages and camera photos (with Tesseract OCR fallback). Review the imported text — especially text recovered from scans — before relying on it for study material.
+Use the file-upload or Camera capture option when creating a note to import a PDF, DOCX, or multi-photo batch (up to 45 MB in the Camera modal / 50 MB on the server). NVLearn extracts text, tables, and inline diagrams in reading order—using **Note & Study Engine** multimodal OCR (`detect_regions` when Google Gemini is configured) + Pillow cropping for scanned pages and camera photos (with `pytesseract` fallback). Review the imported text — especially text recovered from scans — before relying on it for study material.
 
 ### 6. Search Notes
 
@@ -578,10 +593,11 @@ All routes and their URL paths are unchanged from previous versions. Blueprints 
 | `/login` | Login (with optional 6-digit OTP verification) |
 | `/logout` | Logout |
 | `/settings/` | Settings page (**Profile**, **AI & API Key**, **Breaks**) |
-| `/settings/save-ai-role` | Save provider & encrypted key for `note` or `router` role (`POST` JSON) |
-| `/settings/test-ai-role` | Verify provider credentials for `note` or `router` role (`POST` JSON) |
-| `/settings/remove-ai-role` | Clear saved credentials for `note` or `router` role (`POST` JSON) |
-| `/settings/save-ai-preferences` | Save auto-metadata, custom instructions, and practice count (`POST` JSON) |
+| `/settings/save-ai-role` | Save provider, model, & encrypted credentials for `note` or `router` role (`POST` JSON) |
+| `/settings/fetch-role-models` | Discover or list available models for a role provider (`POST` JSON) |
+| `/settings/test-ai-role` | Verify provider credentials & model for `note` or `router` role (`POST` JSON) |
+| `/settings/remove-ai-role` | Clear saved credentials & model selection for `note` or `router` role (`POST` JSON) |
+| `/settings/save-ai-preferences` | Save auto-metadata, custom instructions, practice count, timeout, and context window (`POST` JSON) |
 | `/settings/update-instance-auth` | Admin endpoint to switch account mode & SMTP settings (`POST` JSON) |
 | `/search/<query>` | JSON search endpoint |
 | `/search-results/<query>` | Search results page |
@@ -657,10 +673,11 @@ Check:
 
 Check:
 
-- Open **Settings → AI & API Key** (`/settings#ai`) and verify both **Note & Study Engine** and **Intent Router** show configured credentials (click **Test Connection** on each card).
+- Open **Settings → AI & API Key** (`/settings#ai`) and verify both **Note & Study Engine** and **Intent Router** show configured credentials and a valid selected model (click **Test Connection** on each card).
 - If using **Cloudflare Workers AI**, confirm your Account ID is accurate and the API Token has **Workers AI - Read** and **Workers AI - Edit** permissions.
-- If using **Google Gemini**, confirm the API key is valid and has quota; note that OCR diagram extraction (`detect_regions`) requires **Google Gemini** selected in **Note & Study Engine**.
-- If a model hits a `429` rate limit (`PerMinute` or `PerDay`), `ai_service.py` automatically blacklists the throttled `(key, model)` pair and routes to another discovered Gemini model, or returns a rate-limit notice if all models for that key are exhausted.
+- If using **OpenAI-Compatible** (such as local Ollama), verify the local server is running at the configured Base URL (e.g. `http://localhost:11434/v1`), increase **AI Response Timeout** in Settings if the model times out while cold-loading, and keep **Context Window** aligned with your model's context length.
+- If using **Google Gemini**, confirm the API key is valid and has quota; note that multimodal OCR diagram extraction (`detect_regions`) runs via the **Note & Study Engine** when **Google Gemini** is selected (and falls back to `pytesseract` otherwise).
+- In Gemini `"auto"` mode, if a model hits a `429` rate limit (`PerMinute` or `PerDay`), `ai_service.py` automatically blacklists the throttled `(key, model)` pair and routes to another discovered Gemini model, or returns a rate-limit notice if all models for that key are exhausted.
 
 ### Practice Hub does not show a quiz
 
@@ -721,17 +738,17 @@ Check:
 
 ### Uploaded PDF or DOCX came back unformatted
 
-The AI formatting pass is best-effort. If Gemini errors, drops placeholders, invents placeholder IDs, or drifts word count by more than 5%, the original OCR text is used instead. Check the terminal for a log line beginning with `[format_note_content]`:
+The AI formatting pass (`format_note_content`) is best-effort via the **Note & Study Engine**. If the configured provider errors, drops placeholders, invents placeholder IDs, or drifts word count by more than 5%, the original OCR text is used instead. Check the terminal for a log line beginning with `[format_note_content]`:
 
 - `Skipping — no diagrams and note is short` — expected for small, diagram-free uploads.
 - `Skipping — note is N chars (max 40000)` — the note exceeds the formatting cap; chunked formatting is not yet implemented.
-- `Word drift X% (before → after); returning original` — Gemini paraphrased too much. Retry the upload or tighten the prompt in `prompts.py`.
-- `AI error type=...; returning original` — Gemini or network failure. Retry.
-- `AI dropped placeholders [...]` — Gemini lost a diagram marker. The missing diagrams were re-appended at the end; the note is intact but layout may be imperfect.
+- `Word drift X% (before → after); returning original` — **Note & Study Engine** paraphrased too much. Retry the upload or tighten the prompt in `prompts.py`.
+- `AI error type=...; returning original` — **Note & Study Engine** or network failure (increase **AI Response Timeout** in Settings if a local model timed out). Retry.
+- `AI dropped placeholders [...]` — **Note & Study Engine** lost a diagram marker. The missing diagrams were re-appended at the end; the note is intact but layout may be imperfect.
 
 ### Uploads are slow
 
-Digital PDFs and DOCX files extract locally without Gemini Vision calls, while scanned PDF pages and camera photos batch up to 19 MB base64 per Gemini Vision call (`detect_regions`) before running the text-only `format_note_content` pass. Uploads without diagrams that are under 800 characters skip the formatting pass entirely and return immediately.
+Digital PDFs and DOCX files extract locally without vision API calls, while scanned PDF pages and camera photos batch up to 19 MB base64 per vision call (`detect_regions` via Google Gemini, or `pytesseract` fallback) before running the text-only `format_note_content` pass on the configured **Note & Study Engine**. Uploads without diagrams that are under 800 characters skip the formatting pass entirely and return immediately.
 
 ### `database is locked` errors under load
 
@@ -758,16 +775,16 @@ That helps reduce caching, but the browser may still cache files. Try a hard ref
 
 - **`run.py`** — entrypoint (dev server + factory call)
 - **`app/__init__.py`** — `create_app()` factory, SQLite WAL/`busy_timeout` pragmas, blueprint registration, `before_request` first-run `/setup` & single-user auth guard, `system_config` context processor, scheduler startup, user loader
-- **`app/config.py`** — all constants and app config (`SECRET_KEY`, DB URI, verification TTL, cooldown, `MAX_CONTEXT_TOKENS`, `DEFAULT_TAGS`)
+- **`app/config.py`** — all constants and app config (`SECRET_KEY`, DB URI, verification TTL, cooldown, `MAX_CONTEXT_TOKENS`, `AI_REQUEST_TIMEOUT`, `DEFAULT_TAGS`)
 - **`app/extensions.py`** — `db`, `migrate`, `login_manager`, `scheduler` instances
 - **`app/models.py`** — every SQLAlchemy model (`Note`, `User`, `SystemConfig`, `Flashcard`, `Quiz`, `QuizAttempt`, `Diagram`, `ChatSession`, `ChatMessage`)
-- **`app/jobs.py`** — four background scheduler jobs (respecting `auto_metadata_enabled` and configured `note` role keys)
+- **`app/jobs.py`** — four background scheduler jobs (respecting `auto_metadata_enabled` and configured **Note & Study Engine** credentials)
 - **`app/services/`** — business logic reused by routes and jobs:
   - `auth_service.py` — 2FA session helpers
   - `diagram_service.py` — diagram linking, multimodal preparation
   - `extraction_service.py` — section-wise PDF/DOCX/image OCR + inline diagram localization
   - `metadata_service.py` — AI metadata generation and normalization
-  - `note_service.py` — vector search, chunking, token trimming, batch summaries, AI note formatting
+  - `note_service.py` — vector search, chunking, per-user context window (`get_user_context_window`), token trimming, batch summaries, AI note formatting
 - **`app/<blueprint>/`** — routes grouped by feature:
   - `main/` — home, about, 404
   - `auth/` — `/setup`, `/setup/test-smtp`, register, login, logout
@@ -778,7 +795,7 @@ That helps reduce caching, but the browser may still cache files. Try a hard ref
   - `chat/` — persistent chat session list, get, rename, delete
   - `practice/` — flashcards, quizzes, analytics
   - `settings/` — Profile, instance auth controls, role-based BYOK AI settings (`routes.py`), and Fernet encryption (`crypto.py`)
-- **`ai_service.py`** — strict BYOK role-based Gemini/Cloudflare routing + dynamic Gemini `client.models.list()` discovery & per-key quota cooldowns
+- **`ai_service.py`** — strict BYOK routing for **Note & Study Engine** and **Intent Router** across **Google Gemini**, **Cloudflare Workers AI**, and **OpenAI-compatible** endpoints (`/v1/chat/completions`, `/v1/models`), Gemini `"auto"` model discovery & rate-limit cooldowns, and per-user timeout handling
 - **`email_service.py`** — dynamic SMTP credential resolution (`SystemConfig` with `.env` fallback), SMTP tester, and verification email helpers
 - **`utils.py`** — pure helpers (math-protected `md_to_html`, 2FA codes, greetings)
 - **`prompts.py`** — AI prompt templates
@@ -874,15 +891,15 @@ pytest --cov=app --cov=utils --cov=ai_service --cov-report=term-missing
 
 #### What's covered
 
-GitHub Actions CI runs `pytest` on pushes and pull requests (~125+ tests across 9 test modules):
+GitHub Actions CI runs `pytest` on pushes and pull requests (149 tests across 9 test modules):
 
-- `test_utils.py` — pure functions (`md_to_html` with LaTeX preservation, `create_code`, `get_welcome_message`)
-- `test_ai_service.py` — AI validation helpers (`is_ai_error`, `parse_json_object`, `is_rate_limit_error`, `validate_router_response`, `rename_chat` handling)
-- `test_services.py` — chunking, `extract_topic_for_search`, `count_tokens`, `trim_messages_to_budget`
-- `test_notes.py` — notes CRUD + cross-user ownership enforcement
+- `test_utils.py` — pure functions (`md_to_html` with LaTeX preservation, `create_code`, `get_welcome_message`), offline template/Draw.io `ui=kennedy` & Eraser plugin checks
+- `test_ai_service.py` — AI validation helpers, BYOK role routing (Gemini, Cloudflare Workers AI, OpenAI-compatible endpoints), timeout clamping & `ReadTimeout` error handling, pinned vs `"auto"` Gemini discovery
+- `test_services.py` — chunking, `extract_topic_for_search`, `count_tokens`, `get_user_context_window`, `trim_messages_to_budget`
+- `test_notes.py` — notes CRUD, cross-user ownership enforcement, and `xmlpng` diagram save/restore roundtrips
 - `test_practice.py` — flashcard/quiz ownership + happy paths
 - `test_auth.py` — register/login/logout with mocked email
-- `test_ai.py` — AI orchestrator with monkeypatched Gemini/Cloudflare calls
+- `test_ai.py` — AI orchestrator and Settings AI role endpoints covering Gemini, Cloudflare Workers AI, and OpenAI-compatible routing, model discovery, timeout/context preferences, and error masking
 - `test_chats.py` — persistent chat session list/get/rename/delete, ownership checks, and `/ai-response` history loading & persistence
 - `test_extraction.py` — single-column, two-column, and spanning-figure digital PDF reading order, DOCX inline images/tables/`<mc:Fallback>` deduplication, byte-budget camera batching (>8 photos), diagram `Pillow` cropping, and Tesseract fallback
 
@@ -896,4 +913,4 @@ This project is currently structured for local development. The application fact
 - **Secret key** — `Config.SECRET_KEY` already reads from `os.environ.get("SECRET_KEY")`; set that variable in your deploy environment so keys survive restarts.
 - **Disable debug** — `run.py` enables debug; a WSGI server bypasses `run.py` automatically. Ensure `FLASK_DEBUG` is not set in production.
 - **Production database** — override `SQLALCHEMY_DATABASE_URI` in a `ProdConfig` subclass and point it at PostgreSQL.
-- **CSRF for JSON endpoints** — Flask-WTF covers form submissions; JSON POST routes (`/ai-response`, `/save_diagram`, etc.) need a token check
+- **CSRF for JSON endpoints** — Flask-WTF covers form submissions; JSON POST routes (`/ai-response`, `/save_diagram`, etc.) need a token check.
