@@ -70,7 +70,57 @@ def install_drawio(url: str = DEFAULT_DRAWIO_URL, force: bool = False) -> None:
             f"Draw.io installation incomplete: expected {index_file} and {app_js} to exist."
         )
 
+    install_nvlearn_plugin(repo_root, target_dir)
     print(f"Successfully installed {extracted_count} Draw.io files into {target_dir}.")
+
+
+_POST_CONFIG_PLUGIN_SNIPPET = """
+// NVLearn Vector Eraser plugin loader (loads plugins/nvlearn-eraser.js even in offline=1 mode)
+urlParams['plugins'] = '1';
+(function() {
+\tif (typeof App !== 'undefined') {
+\t\tif (typeof App.initPluginCallback === 'function' && !App.DrawPlugins) {
+\t\t\tApp.initPluginCallback();
+\t\t}
+\t\tif (App.prototype && !App.prototype.__nvlearnWrapped) {
+\t\t\tvar origInit = App.prototype.init;
+\t\t\tApp.prototype.init = function() {
+\t\t\t\twindow.__nvlearnUi = this;
+\t\t\t\treturn origInit.apply(this, arguments);
+\t\t\t};
+\t\t\tApp.prototype.__nvlearnWrapped = true;
+\t\t}
+\t\tif (typeof App.embedModePluginsCount === 'number') {
+\t\t\tApp.embedModePluginsCount++;
+\t\t}
+\t}
+\tif (typeof mxscript === 'function') {
+\t\tmxscript('plugins/nvlearn-eraser.js');
+\t} else {
+\t\tvar s = document.createElement('script');
+\t\ts.src = 'plugins/nvlearn-eraser.js';
+\t\tdocument.head.appendChild(s);
+\t}
+})();
+"""
+
+
+def install_nvlearn_plugin(repo_root: Path, target_dir: Path) -> None:
+    """Copy nvlearn-eraser.js into Draw.io plugins/ and register it in js/PostConfig.js."""
+    src_plugin = repo_root / "static" / "js" / "nvlearn-eraser.js"
+    if src_plugin.is_file():
+        dst_plugin = target_dir / "plugins" / "nvlearn-eraser.js"
+        dst_plugin.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_plugin, dst_plugin)
+
+    post_config = target_dir / "js" / "PostConfig.js"
+    if post_config.is_file():
+        existing = post_config.read_text(encoding="utf-8")
+        if "nvlearn-eraser.js" not in existing:
+            post_config.write_text(
+                existing.rstrip() + "\n" + _POST_CONFIG_PLUGIN_SNIPPET.lstrip("\n"),
+                encoding="utf-8",
+            )
 
 
 def main() -> None:

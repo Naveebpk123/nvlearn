@@ -306,9 +306,16 @@
 
             function buildDrawioUrl(includeLibraries) {
                 const baseUrl = window.NVLEARN_DRAWIO_BASE_URL || 'https://embed.diagrams.net/';
+                const isDark =
+                    document.documentElement.dataset.theme === 'dark' ||
+                    document.documentElement.classList.contains('dark') ||
+                    document.body.classList.contains('dark');
                 const offlineParam = window.NVLEARN_DRAWIO_IS_LOCAL ? '&offline=1' : '';
-                const uiParam = includeLibraries ? '&ui=min&libraries=1' : '';
-                return `${baseUrl}?embed=1${offlineParam}&proto=json&spin=1${uiParam}`;
+                const commonFlags = '&proto=json&spin=1&stealth=1&local=1&gapi=0&od=0&ms365=0&gh=0&gl=0&db=0&tr=0&picker=0';
+                if (includeLibraries) {
+                    return `${baseUrl}?embed=1&ui=kennedy&libraries=1&dark=${isDark ? '1' : '0'}${offlineParam}${commonFlags}`;
+                }
+                return `${baseUrl}?embed=1${offlineParam}${commonFlags}`;
             }
 
             let drawioLoadTimeoutId = null;

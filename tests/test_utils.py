@@ -67,3 +67,34 @@ def test_templates_contain_no_external_cdn_assets():
                 offenders.append(f"{html_file.name}: {match.group(1)}")
 
     assert offenders == [], f"External CDN URLs found in templates: {offenders}"
+
+
+def test_drawio_kennedy_mode_and_eraser_plugin_setup(logged_in_client):
+    import pathlib
+
+    root = pathlib.Path(__file__).resolve().parent.parent
+    base_html = (root / "templates" / "base.html").read_text(encoding="utf-8")
+    assert "ui=kennedy&libraries=1" in base_html
+    assert "ui=min" not in base_html
+    assert "ui=sketch" not in base_html
+    assert "format=0" not in base_html
+    assert "NVLEARN_DRAWIO_BASE_URL" in base_html
+
+    plugin_js = (root / "static" / "js" / "nvlearn-eraser.js").read_text(encoding="utf-8")
+    assert "toggleEraser" in plugin_js
+    assert "Eraser (E)" in plugin_js
+    assert "isDarkTheme" in plugin_js
+    assert "syncTheme" in plugin_js
+    assert "MutationObserver" in plugin_js
+    assert "geActive" in plugin_js
+    assert "insertFreehand" in plugin_js
+
+    installer_py = (root / "scripts" / "install_drawio.py").read_text(encoding="utf-8")
+    assert "nvlearn-eraser.js" in installer_py
+    assert "PostConfig.js" in installer_py
+    assert "install_nvlearn_plugin" in installer_py
+
+    resp = logged_in_client.get("/notes")
+    assert resp.status_code == 200
+    assert b"window.NVLEARN_DRAWIO_BASE_URL" in resp.data
+    assert b"window.NVLEARN_DRAWIO_IS_LOCAL" in resp.data

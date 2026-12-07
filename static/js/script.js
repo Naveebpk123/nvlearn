@@ -1335,7 +1335,7 @@ if (optionUpload && noteFileInput) {
 
                                     window.addEventListener('message', handleMessage);
                                     const offlineParam = window.NVLEARN_DRAWIO_IS_LOCAL ? '&offline=1' : '';
-                                    iframe.src = `${baseUrl}?embed=1${offlineParam}&spin=1&proto=json`;
+                                    iframe.src = `${baseUrl}?embed=1${offlineParam}&proto=json&spin=1&stealth=1&local=1&gapi=0&od=0&ms365=0&gh=0&gl=0&db=0&tr=0&picker=0`;
                                 });
 
                                 // Save the converted xmlpng diagram back to the backend

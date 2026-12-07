@@ -176,3 +176,53 @@ def test_edit_note_updates_content(logged_in_client, db, user):
     db.session.refresh(note)
     assert note.md_content == new_md
     assert note.html_content == new_html
+
+
+def test_diagram_xmlpng_save_image_data_and_restore(logged_in_client, db, user):
+    import base64
+    from app.models import Diagram
+
+    png_bytes = b"\x89PNG\r\n\x1a\nfake-xmlpng-bytes"
+    xmlpng_url = "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
+
+    save_resp = logged_in_client.post("/save_diagram", json={"img_data": xmlpng_url})
+    assert save_resp.status_code == 200
+    saved = save_resp.get_json()
+    assert saved["status"] == "success"
+    d_id = saved["id"]
+
+    img_resp = logged_in_client.get(f"/diagram_image/{d_id}.png")
+    assert img_resp.status_code == 200
+    assert img_resp.mimetype == "image/png"
+    assert img_resp.data == png_bytes
+
+    data_resp = logged_in_client.get(f"/diagram_data/{d_id}")
+    assert data_resp.status_code == 200
+    assert data_resp.get_json()["diagram_data"] == xmlpng_url
+
+    note = Note(
+        title="Draw.io Note",
+        md_content=f"![Diagram](/diagram_image/{d_id}.png)",
+        html_content=f'<img src="/diagram_image/{d_id}.png">',
+        in_bin=False,
+        user_id=user.id,
+        meta_data={},
+    )
+    db.session.add(note)
+    db.session.flush()
+    diagram = db.session.get(Diagram, d_id)
+    diagram.note_id = note.id
+    db.session.commit()
+
+    updated_url = "data:image/png;base64," + base64.b64encode(b"updated-xmlpng").decode("ascii")
+    edit_resp = logged_in_client.post(
+        "/save_diagram", json={"id": d_id, "img_data": updated_url}
+    )
+    assert edit_resp.status_code == 200
+    assert edit_resp.get_json()["dirty"] is True
+
+    restore_resp = logged_in_client.post("/restore_diagrams", json={"diagram_ids": [d_id]})
+    assert restore_resp.status_code == 200
+    db.session.refresh(diagram)
+    assert diagram.diagram_data == xmlpng_url
+    assert diagram.original_diagram_data is None

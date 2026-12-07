@@ -40,8 +40,9 @@ In short: NVLearn helps a learner move from passive note storage to active revis
   - Local, offline-ready rich-text Markdown editor (`static/js/tiptap-bundle.js`) with a wider 1040px editing layout and fullscreen mode.
   - Structured tables with contextual row/column controls, syntax-highlighted code blocks (`lowlight`), and a customizable toolbar.
   - Live inline (`$...$`) and display (`$$...$$`) **KaTeX** equation rendering directly inside the editor, plus a centered **Equation Editor** modal with real-time preview and symbol shortcuts (replacing the old Read Mode toggle).
-- Integrated Draw.io visual diagramming:
-  - Create and insert flowcharts, UML diagrams, mind maps, and technical drawings directly inside notes.
+- Integrated Draw.io visual diagramming (`ui=kennedy` classic website UI with theme sync):
+  - Uses Draw.io's full default classic website layout (`ui=kennedy&libraries=1` with File/Edit/View/Arrange/Extras/Help menubar, Shapes sidebar, and Diagram/Style Format panel) synced automatically with NVLearn's light/dark theme (`dark=0|1`), plus a native toolbar **Vector Eraser (`E`)** right beside **Freehand (`X`)** (`nvlearn-eraser.js` via `PostConfig.js`).
+  - Create and insert freehand sketches, flowcharts, UML diagrams, mind maps, and technical drawings directly inside notes.
   - Click any existing diagram image in the note editor to re-open and continue drawing/editing.
   - Active pointer cursor and visual highlight indicators when hovering over diagram images.
   - Export diagrams in `xmlpng` format with embedded editable XML metadata for full editability.
@@ -85,7 +86,7 @@ In short: NVLearn helps a learner move from passive note storage to active revis
 - **Marked.js** & **DOMPurify** (vendored locally under `static/vendor/` for offline math-protected Markdown rendering in chat)
 - **MathJax v3** (vendored locally under `static/vendor/mathjax/` with `.woff` fonts for offline LaTeX rendering in chat and flashcards)
 - **ApexCharts** (vendored locally under `static/vendor/apexcharts/` for offline Practice Hub analytics)
-- **Draw.io** (supports self-hosted offline static bundle under `static/vendor/drawio/` via `scripts/install_drawio.py`, with automatic fallback to `embed.diagrams.net`) & Mermaid diagram syntax
+- **Draw.io** (`ui=kennedy` classic website UI with automatic light/dark theme sync and integrated toolbar **Vector Eraser (`E`)** next to **Freehand (`X`)** via `nvlearn-eraser.js`; supports self-hosted offline static bundle under `static/vendor/drawio/` via `scripts/install_drawio.py`, with automatic fallback to `embed.diagrams.net`) & Mermaid diagram syntax
 - **Cloudflare Workers AI** (BYOK role-based provider option: `@cf/meta/llama-3.3-70b-instruct-fp8-fast` with structured JSON schema output for the **Intent Router**, and `@cf/zai-org/glm-4.7-flash` / `@cf/openai/gpt-oss-20b` for the **Note & Study Engine**)
 - **Google Gemini API** (BYOK role-based provider option for the **Note & Study Engine** and/or **Intent Router** with dynamic `client.models.list()` discovery, task-aware tier sorting, per-key quota blacklisting, and Gemini Vision OCR/region localization)
 - ChromaDB
@@ -171,6 +172,7 @@ study-project/
 +-- static/
 |   +-- css/styles.css     # App styles (light/dark themes, markdown typography, TipTap)
 |   +-- js/script.js       # Client-side interactions, universal Markdown/MathJax renderer
+|   +-- js/nvlearn-eraser.js # Native Draw.io toolbar Vector Eraser (E) plugin next to Freehand (X)
 |   +-- js/tiptap-bundle.js # Local offline-ready TipTap v3 + KaTeX + lowlight bundle
 |   +-- vendor/            # Vendored offline JS/font assets (marked, dompurify, mathjax, apexcharts, katex, optional drawio/)
 +-- templates/             # Jinja templates
@@ -267,7 +269,7 @@ To use the Draw.io diagram editor and Mermaid-to-Draw.io background converter co
 python scripts/install_drawio.py
 ```
 
-This extracts the static Draw.io webapp into `static/vendor/drawio/` (gitignored). If `static/vendor/drawio/index.html` is not present, NVLearn automatically falls back to `https://embed.diagrams.net/`.
+This extracts the static Draw.io webapp into `static/vendor/drawio/` (gitignored), copies `static/js/nvlearn-eraser.js` into `static/vendor/drawio/plugins/`, and registers it in `js/PostConfig.js` so the native toolbar Vector Eraser (`E`) next to Freehand (`X`) loads even in `offline=1` mode. If `static/vendor/drawio/index.html` is not present, NVLearn automatically falls back to `https://embed.diagrams.net/`.
 
 ### 8. Install with a Provided Database
 
@@ -784,6 +786,7 @@ That helps reduce caching, but the browser may still cache files. Try a hard ref
 - **`forms.py`** — WTForms definitions
 - **`templates/base.html`** — shared layout, TipTap editor + Equation modal, Draw.io + background Mermaid worker
 - **`static/js/script.js`** — main client behavior and universal Markdown/MathJax renderer
+- **`static/js/nvlearn-eraser.js`** — native Draw.io `.geToolbar` Vector Eraser (`E`) plugin placed next to Freehand (`X`) with theme-aware active state, cursor, and scrub highlight
 - **`static/js/tiptap-bundle.js`** — local offline-ready TipTap v3 + KaTeX + lowlight bundle
 - **`tests/`** — pytest suite, fixtures (`conftest.py`), and coverage tests
 
