@@ -70,6 +70,9 @@ In short: NVLearn helps a learner move from passive note storage to active revis
 - AI flashcard and quiz generation, Practice Hub, flashcard review analytics, and quiz scoring/tag analytics (with aligned quiz card stats).
 - Client-side note sorting by title and last-opened time.
 - Background cleanup jobs for unsaved flashcards, quizzes, and draft diagrams.
+- **Configurable Study Break Reminders**:
+  - Non-destructive full-screen break overlay (`Settings → Breaks`, default every `25` minutes of active study for a `1`-minute rest) that preserves unsaved notes, Draw.io canvases, and quizzes underneath.
+  - Cycles through short stretch/eye-rest prompts, excludes break time from the next study interval, tracks active study time across navigation and multiple tabs (`localStorage` + `visibilitychange`), provides a **Skip Break** button and footer link to `/settings/#breaks`, and plays a soft offline Web Audio API chime.
 - SQLite database storage (WAL mode with 30s `busy_timeout`) through SQLAlchemy and local ChromaDB vector storage.
 
 ## Tech Stack
@@ -567,6 +570,12 @@ Flashcard sessions track which cards are marked **Needs Review**. Saving the set
 
 Quizzes work differently from flashcards: completing a quiz shows a score summary, and **Save Quiz** both keeps the quiz and records that completed attempt. Retaking a saved quiz and saving again adds another attempt to its history. The Practice Hub displays quiz analytics when attempts are available, including all-time and most-recent-five averages for correct, incorrect, and unanswered questions. It also breaks these metrics down by relevant quiz tags so you can compare performance across subjects.
 
+### 11. Study Break Reminders (`Settings → Breaks`)
+
+NVLearn includes built-in break reminders to help prevent fatigue during long study sessions. Open `/settings/#breaks` to toggle reminders on or off, set your active **Study Interval** (`5–180` minutes, default `25`), adjust **Break Duration** (`1–30` minutes, default `1`), and toggle the soft offline chime.
+
+When a break triggers, a non-destructive overlay pauses interaction without clearing any open note, Draw.io diagram, or quiz. You can rest for the countdown, click **Skip Break**, or follow the footer link back to **Settings → Breaks**.
+
 ## Main Routes
 
 All routes and their URL paths are unchanged from previous versions. Blueprints were introduced without URL prefixes, so existing bookmarks and JavaScript `fetch()` calls continue to work.
@@ -598,6 +607,7 @@ All routes and their URL paths are unchanged from previous versions. Blueprints 
 | `/settings/test-ai-role` | Verify provider credentials & model for `note` or `router` role (`POST` JSON) |
 | `/settings/remove-ai-role` | Clear saved credentials & model selection for `note` or `router` role (`POST` JSON) |
 | `/settings/save-ai-preferences` | Save auto-metadata, custom instructions, practice count, timeout, and context window (`POST` JSON) |
+| `/settings/save-break-preferences` | Save study break reminder preferences (`POST` JSON) |
 | `/settings/update-instance-auth` | Admin endpoint to switch account mode & SMTP settings (`POST` JSON) |
 | `/search/<query>` | JSON search endpoint |
 | `/search-results/<query>` | Search results page |

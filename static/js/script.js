@@ -2656,3 +2656,445 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 })();
+
+// =========================================================
+// Break Reminders: Global Overlay, Timer Engine & Settings
+// =========================================================
+(function initBreakReminderSystem() {
+    const BREAK_PROMPTS = [
+        // Eyes
+        'Look 20 feet away for 20 seconds to relax your eyes.',
+        'Take a sip of water and blink slowly to refresh your eyes.',
+        'Close your eyes for 20 seconds and let your face muscles relax.',
+        'Look out a window or across the room to give your eyes a break from the screen.',
+
+        // Neck, Shoulders & Back
+        'Roll your shoulders back and gently stretch your neck side to side.',
+        'Stand up, uncross your legs, and reach your arms overhead.',
+        'Sit up tall, pull your shoulder blades together, and hold for five seconds.',
+        'Unclench your jaw, drop your shoulders away from your ears, and exhale slowly.',
+        'Stand up and twist your torso gently from left to right.',
+        'Place your hands on your lower back and lean back gently to stretch your spine.',
+        'Check your posture—feet flat on the floor and shoulders relaxed.',
+
+        // Hands, Wrists & Legs
+        'Shake out your hands and roll your wrists in slow circles.',
+        'Stretch your fingers wide apart for five seconds, then relax them.',
+        'Stand up and walk around the room for a minute to wake up your legs.',
+        'Do a few slow calf raises by lifting your heels off the floor.',
+
+        // Breathing & Reset
+        'Take three slow, deep breaths and let your shoulders drop.',
+        'Breathe in slowly for four seconds, hold for four, and exhale for six.',
+        'Grab a glass of water or refill your bottle before your next study block.',
+        'Stand up and touch your toes—or reach as low as feels comfortable.',
+        'Step away from your desk for a moment and stretch your whole body.',
+    ];
+    let audioCtx = null;
+    function playBreakChime(kind, soundEnabled) {
+        if (!soundEnabled) return;
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        try {
+            if (!audioCtx) {
+                audioCtx = new AudioCtx();
+            }
+            if (audioCtx.state === 'suspended') {
+                audioCtx.resume().catch(() => { });
+            }
+            const now = audioCtx.currentTime;
+            const notes = kind === 'end' ? [392.0, 523.25] : [523.25, 392.0];
+            notes.forEach((freq, idx) => {
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(freq, now + idx * 0.16);
+                gain.gain.setValueAtTime(0.0001, now + idx * 0.16);
+                gain.gain.linearRampToValueAtTime(0.075, now + idx * 0.16 + 0.03);
+                gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.16 + 0.45);
+                osc.connect(gain);
+                gain.connect(audioCtx.destination);
+                osc.start(now + idx * 0.16);
+                osc.stop(now + idx * 0.16 + 0.48);
+            });
+        } catch (err) {
+            // Audio playback is best-effort and never blocks break flow.
+        }
+    }
+
+    function formatCountdown(ms) {
+        const totalSecs = Math.max(0, Math.ceil(ms / 1000));
+        const mins = String(Math.floor(totalSecs / 60)).padStart(2, '0');
+        const secs = String(totalSecs % 60).padStart(2, '0');
+        return `${mins}:${secs}`;
+    }
+
+    function createBreakController() {
+        const overlay = document.getElementById('nvlearn-break-overlay');
+        if (!overlay || !window.NVLEARN_BREAK_CONFIG) return null;
+
+        let cfg = {
+            userId: window.NVLEARN_BREAK_CONFIG.userId,
+            enabled: Boolean(window.NVLEARN_BREAK_CONFIG.enabled),
+            intervalMinutes: Math.max(5, Math.min(180, Number(window.NVLEARN_BREAK_CONFIG.intervalMinutes) || 25)),
+            durationMinutes: Math.max(1, Math.min(30, Number(window.NVLEARN_BREAK_CONFIG.durationMinutes) || 1)),
+            soundEnabled: Boolean(window.NVLEARN_BREAK_CONFIG.soundEnabled),
+            settingsUrl: window.NVLEARN_BREAK_CONFIG.settingsUrl || '/settings/#breaks',
+        };
+
+        const storageKey = `nvlearn_break_state_${cfg.userId}`;
+        const msgEl = document.getElementById('nvlearn-break-message');
+        const countdownEl = document.getElementById('nvlearn-break-countdown');
+        const skipBtn = document.getElementById('nvlearn-break-skip');
+        const footerLink = overlay.querySelector('.break-modal-footer-note a');
+
+        let previousFocus = null;
+        let hiddenAt = null;
+        let isOverlayVisible = false;
+
+        function getConfigSig(c) {
+            return `${c.enabled ? 1 : 0}:${c.intervalMinutes}:${c.durationMinutes}:${c.soundEnabled ? 1 : 0}`;
+        }
+
+        function pickNextPromptIndex(excludeIdx) {
+            if (BREAK_PROMPTS.length <= 1) return 0;
+            let next = Math.floor(Math.random() * BREAK_PROMPTS.length);
+            if (next === excludeIdx) {
+                next = (next + 1) % BREAK_PROMPTS.length;
+            }
+            return next;
+        }
+
+        function freshStudyingState() {
+            return {
+                mode: 'studying',
+                remainingStudyMs: cfg.intervalMinutes * 60000,
+                breakEndsAt: 0,
+                promptIndex: pickNextPromptIndex(-1),
+                configSig: getConfigSig(cfg),
+                lastTickAt: Date.now(),
+            };
+        }
+
+        function loadState() {
+            try {
+                const raw = localStorage.getItem(storageKey);
+                if (!raw) return freshStudyingState();
+                const parsed = JSON.parse(raw);
+                if (!parsed || typeof parsed !== 'object') return freshStudyingState();
+                if (parsed.configSig !== getConfigSig(cfg)) {
+                    return freshStudyingState();
+                }
+                return parsed;
+            } catch (err) {
+                return freshStudyingState();
+            }
+        }
+
+        function saveState(state) {
+            try {
+                localStorage.setItem(storageKey, JSON.stringify(state));
+            } catch (err) {
+                // Ignore storage quota / private mode errors.
+            }
+        }
+
+        function showOverlay(state) {
+            if (msgEl) {
+                const idx = Math.abs(Number(state.promptIndex) || 0) % BREAK_PROMPTS.length;
+                msgEl.textContent = BREAK_PROMPTS[idx];
+            }
+            if (countdownEl) {
+                countdownEl.textContent = formatCountdown(Math.max(0, (state.breakEndsAt || 0) - Date.now()));
+            }
+            if (!isOverlayVisible) {
+                previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+                overlay.removeAttribute('hidden');
+                overlay.classList.remove('hidden');
+                isOverlayVisible = true;
+                if (skipBtn) {
+                    setTimeout(() => skipBtn.focus(), 0);
+                }
+            }
+        }
+
+        function hideOverlay() {
+            if (!isOverlayVisible) return;
+            overlay.classList.add('hidden');
+            overlay.setAttribute('hidden', '');
+            isOverlayVisible = false;
+            if (previousFocus && typeof previousFocus.focus === 'function' && document.contains(previousFocus)) {
+                try {
+                    previousFocus.focus();
+                } catch (err) { }
+            }
+            previousFocus = null;
+        }
+
+        function endBreakAndResume(state, withSound) {
+            const nextState = {
+                mode: 'studying',
+                remainingStudyMs: cfg.intervalMinutes * 60000,
+                breakEndsAt: 0,
+                promptIndex: Number(state && state.promptIndex) || 0,
+                configSig: getConfigSig(cfg),
+                lastTickAt: Date.now(),
+            };
+            saveState(nextState);
+            hideOverlay();
+            if (withSound) {
+                playBreakChime('end', cfg.soundEnabled);
+            }
+        }
+
+        function syncFromState() {
+            if (!cfg.enabled) {
+                hideOverlay();
+                return;
+            }
+            const state = loadState();
+            const now = Date.now();
+            if (state.mode === 'breaking') {
+                if (now >= (state.breakEndsAt || 0)) {
+                    endBreakAndResume(state, false);
+                } else {
+                    showOverlay(state);
+                }
+            } else {
+                hideOverlay();
+            }
+        }
+
+        function tick() {
+            if (!cfg.enabled) {
+                hideOverlay();
+                return;
+            }
+            const state = loadState();
+            const now = Date.now();
+
+            if (state.mode === 'breaking') {
+                const remaining = (state.breakEndsAt || 0) - now;
+                if (remaining <= 0) {
+                    endBreakAndResume(state, true);
+                } else {
+                    showOverlay(state);
+                }
+                return;
+            }
+
+            if (document.hidden) {
+                return;
+            }
+
+            const lastTick = Number(state.lastTickAt) || now;
+            const delta = Math.min(2500, Math.max(0, now - lastTick));
+            const baseRemaining = Number.isFinite(Number(state.remainingStudyMs))
+                ? Number(state.remainingStudyMs)
+                : cfg.intervalMinutes * 60000;
+            state.remainingStudyMs = Math.max(0, baseRemaining - delta);
+            state.lastTickAt = now;
+
+            if (state.remainingStudyMs <= 0) {
+                state.mode = 'breaking';
+                state.breakEndsAt = now + cfg.durationMinutes * 60000;
+                state.promptIndex = pickNextPromptIndex(Number(state.promptIndex));
+                saveState(state);
+                showOverlay(state);
+                playBreakChime('start', cfg.soundEnabled);
+            } else {
+                saveState(state);
+            }
+        }
+
+        if (skipBtn) {
+            skipBtn.addEventListener('click', () => {
+                const state = loadState();
+                endBreakAndResume(state, false);
+            });
+        }
+
+        if (footerLink) {
+            const handleFooterLink = () => {
+                const state = loadState();
+                endBreakAndResume(state, false);
+            };
+            footerLink.addEventListener('click', handleFooterLink);
+            footerLink.addEventListener('auxclick', (e) => {
+                if (e.button === 1) {
+                    handleFooterLink();
+                }
+            });
+        }
+
+        document.addEventListener(
+            'keydown',
+            (e) => {
+                if (!isOverlayVisible) return;
+                if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return;
+                }
+                if (e.key === 'Tab') {
+                    const focusables = [skipBtn, footerLink].filter(Boolean);
+                    if (focusables.length === 0) return;
+                    const first = focusables[0];
+                    const last = focusables[focusables.length - 1];
+                    if (e.shiftKey && document.activeElement === first) {
+                        e.preventDefault();
+                        last.focus();
+                    } else if (!e.shiftKey && document.activeElement === last) {
+                        e.preventDefault();
+                        first.focus();
+                    } else if (!overlay.contains(document.activeElement)) {
+                        e.preventDefault();
+                        first.focus();
+                    }
+                    return;
+                }
+                if (!overlay.contains(e.target)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                }
+            },
+            true
+        );
+
+        document.addEventListener('visibilitychange', () => {
+            if (!cfg.enabled) return;
+            const state = loadState();
+            const now = Date.now();
+            if (document.hidden) {
+                hiddenAt = now;
+                if (state.mode === 'studying') {
+                    state.lastTickAt = now;
+                    saveState(state);
+                }
+                return;
+            }
+
+            if (state.mode === 'breaking') {
+                if (now >= (state.breakEndsAt || 0)) {
+                    endBreakAndResume(state, false);
+                } else {
+                    showOverlay(state);
+                }
+                hiddenAt = null;
+                return;
+            }
+
+            if (hiddenAt) {
+                const awayMs = now - hiddenAt;
+                if (awayMs >= cfg.durationMinutes * 60000) {
+                    state.remainingStudyMs = cfg.intervalMinutes * 60000;
+                }
+            }
+            state.lastTickAt = now;
+            hiddenAt = null;
+            saveState(state);
+        });
+
+        window.addEventListener('storage', (evt) => {
+            if (evt.key === storageKey) {
+                syncFromState();
+            }
+        });
+
+        // Initialize state cleanly on load
+        saveState(loadState());
+        syncFromState();
+        setInterval(tick, 1000);
+
+        return {
+            applyNewConfig(next) {
+                if (!next) return;
+                cfg.enabled = Boolean(next.enabled);
+                cfg.intervalMinutes = Math.max(5, Math.min(180, Number(next.intervalMinutes) || 25));
+                cfg.durationMinutes = Math.max(1, Math.min(30, Number(next.durationMinutes) || 1));
+                cfg.soundEnabled = Boolean(next.soundEnabled);
+                window.NVLEARN_BREAK_CONFIG = Object.assign({}, window.NVLEARN_BREAK_CONFIG, cfg);
+                const fresh = freshStudyingState();
+                saveState(fresh);
+                hideOverlay();
+            },
+        };
+    }
+
+    const controller = createBreakController();
+    if (controller) {
+        window.NVLearnBreakTimer = controller;
+    }
+
+    // Wire Settings -> Breaks save handler
+    const saveBreakBtn = document.getElementById('saveBreakPrefsBtn');
+    if (saveBreakBtn) {
+        const enabledEl = document.getElementById('breakEnabledToggle');
+        const intervalEl = document.getElementById('breakIntervalInput');
+        const durationEl = document.getElementById('breakDurationInput');
+        const soundEl = document.getElementById('breakSoundToggle');
+        const statusEl = document.getElementById('breakPrefsStatus');
+
+        function setBreakStatus(message, kind) {
+            if (!statusEl) return;
+            statusEl.textContent = message || '';
+            statusEl.classList.remove('is-success', 'is-error');
+            if (kind === 'success') statusEl.classList.add('is-success');
+            if (kind === 'error') statusEl.classList.add('is-error');
+        }
+
+        saveBreakBtn.addEventListener('click', async () => {
+            const intervalVal = Number(intervalEl ? intervalEl.value : 25);
+            const durationVal = Number(durationEl ? durationEl.value : 1);
+
+            if (!Number.isInteger(intervalVal) || intervalVal < 5 || intervalVal > 180) {
+                const msg = 'Study interval must be between 5 and 180 minutes.';
+                setBreakStatus(msg, 'error');
+                flash(msg, 'error');
+                return;
+            }
+            if (!Number.isInteger(durationVal) || durationVal < 1 || durationVal > 30) {
+                const msg = 'Break duration must be between 1 and 30 minutes.';
+                setBreakStatus(msg, 'error');
+                flash(msg, 'error');
+                return;
+            }
+
+            saveBreakBtn.disabled = true;
+            setBreakStatus('Saving...', '');
+            try {
+                const res = await fetch('/settings/save-break-preferences', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        break_enabled: enabledEl ? enabledEl.checked : true,
+                        break_interval_minutes: intervalVal,
+                        break_duration_minutes: durationVal,
+                        break_sound_enabled: soundEl ? soundEl.checked : true,
+                    }),
+                });
+                const data = await res.json().catch(() => null);
+                if (!res.ok || !data || !data.ok) {
+                    const msg = safeUiErrorMessage(
+                        data && data.error,
+                        'Could not save break settings right now. Please try again.'
+                    );
+                    setBreakStatus(msg, 'error');
+                    flash(msg, 'error');
+                    return;
+                }
+                if (window.NVLearnBreakTimer && data.breaks) {
+                    window.NVLearnBreakTimer.applyNewConfig(data.breaks);
+                }
+                setBreakStatus('Break settings saved.', 'success');
+                flash('Break settings saved.', 'success');
+            } catch (err) {
+                const msg = 'Could not save break settings right now. Please try again.';
+                setBreakStatus(msg, 'error');
+                flash(msg, 'error');
+            } finally {
+                saveBreakBtn.disabled = false;
+            }
+        });
+    }
+})();

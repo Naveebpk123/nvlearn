@@ -26,18 +26,21 @@
 
                 <div class="form-control">
                     <label for="settingsUsername">Username</label>
-                    <input type="text" id="settingsUsername" class="form-input" value="{{ current_user.name }}" maxlength="250" autocomplete="username">
+                    <input type="text" id="settingsUsername" class="form-input" value="{{ current_user.name }}"
+                        maxlength="250" autocomplete="username">
                 </div>
 
                 <div class="form-control">
                     <label for="settingsEmail">Email</label>
-                    <input type="email" id="settingsEmail" class="form-input" value="{{ current_user.email }}" maxlength="100" autocomplete="email">
+                    <input type="email" id="settingsEmail" class="form-input" value="{{ current_user.email }}"
+                        maxlength="100" autocomplete="email">
                 </div>
 
                 <div id="emailVerifyBox" class="hidden">
                     <p class="email-verify-hint">Enter the 6-digit verification code sent to your new email address:</p>
                     <div class="email-verify-row">
-                        <input type="text" id="emailOtpInput" class="form-input" maxlength="6" inputmode="numeric" pattern="\d{6}" placeholder="123456" autocomplete="one-time-code">
+                        <input type="text" id="emailOtpInput" class="form-input" maxlength="6" inputmode="numeric"
+                            pattern="\d{6}" placeholder="123456" autocomplete="one-time-code">
                         <button type="button" id="verifyEmailOtpBtn" class="button">Verify</button>
                         <button type="button" id="cancelEmailOtpBtn" class="button cancel">Cancel</button>
                     </div>
@@ -51,15 +54,21 @@
                         <div class="form-control">
                             <label for="settingsCurrentPassword">Current Password</label>
                             <div class="password-wrapper">
-                                <input type="password" id="settingsCurrentPassword" class="form-input" autocomplete="current-password">
+                                <input type="password" id="settingsCurrentPassword" class="form-input"
+                                    autocomplete="current-password">
                                 <button type="button" class="password-toggle-btn" aria-label="Show password">
-                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-                                        <circle cx="12" cy="12" r="3"/>
+                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20"
+                                        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                        stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                        <circle cx="12" cy="12" r="3" />
                                     </svg>
-                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
-                                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
-                                        <line x1="1" y1="1" x2="23" y2="23"/>
+                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20"
+                                        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                        stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+                                        <path
+                                            d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
+                                        <line x1="1" y1="1" x2="23" y2="23" />
                                     </svg>
                                 </button>
                             </div>
@@ -68,15 +77,21 @@
                         <div class="form-control">
                             <label for="settingsNewPassword">New Password</label>
                             <div class="password-wrapper">
-                                <input type="password" id="settingsNewPassword" class="form-input" minlength="6" autocomplete="new-password">
+                                <input type="password" id="settingsNewPassword" class="form-input" minlength="6"
+                                    autocomplete="new-password">
                                 <button type="button" class="password-toggle-btn" aria-label="Show password">
-                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-                                        <circle cx="12" cy="12" r="3"/>
+                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20"
+                                        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                        stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                        <circle cx="12" cy="12" r="3" />
                                     </svg>
-                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
-                                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
-                                        <line x1="1" y1="1" x2="23" y2="23"/>
+                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20"
+                                        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                        stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+                                        <path
+                                            d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
+                                        <line x1="1" y1="1" x2="23" y2="23" />
                                     </svg>
                                 </button>
                             </div>
@@ -85,15 +100,21 @@
                         <div class="form-control">
                             <label for="settingsConfirmPassword">Confirm New Password</label>
                             <div class="password-wrapper">
-                                <input type="password" id="settingsConfirmPassword" class="form-input" minlength="6" autocomplete="new-password">
+                                <input type="password" id="settingsConfirmPassword" class="form-input" minlength="6"
+                                    autocomplete="new-password">
                                 <button type="button" class="password-toggle-btn" aria-label="Show password">
-                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-                                        <circle cx="12" cy="12" r="3"/>
+                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20"
+                                        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                        stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                        <circle cx="12" cy="12" r="3" />
                                     </svg>
-                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
-                                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
-                                        <line x1="1" y1="1" x2="23" y2="23"/>
+                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20"
+                                        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                        stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+                                        <path
+                                            d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
+                                        <line x1="1" y1="1" x2="23" y2="23" />
                                     </svg>
                                 </button>
                             </div>
@@ -110,7 +131,8 @@
                 </div>
 
                 {% if is_admin %}
-                <div class="settings-subcard" id="instanceAuthCard" data-was-single="{{ 'true' if not (system_config and system_config.allow_separate_accounts) else 'false' }}">
+                <div class="settings-subcard" id="instanceAuthCard"
+                    data-was-single="{{ 'true' if not (system_config and system_config.allow_separate_accounts) else 'false' }}">
                     <div class="settings-subcard-header">
                         <h3>Instance &amp; Account Mode</h3>
                     </div>
@@ -118,43 +140,58 @@
                     <div class="settings-toggle-row">
                         <div class="settings-toggle-text">
                             <label for="instanceAllowSeparate">Allow separate user accounts</label>
-                            <span class="settings-hint">Off = single-user local mode with auto-login. On = multi-user login &amp; registration.</span>
+                            <span class="settings-hint">Off = single-user local mode with auto-login. On = multi-user
+                                login &amp; registration.</span>
                         </div>
                         <label class="toggle-switch" aria-label="Allow separate user accounts">
-                            <input type="checkbox" id="instanceAllowSeparate" {{ 'checked' if system_config and system_config.allow_separate_accounts else '' }}>
+                            <input type="checkbox" id="instanceAllowSeparate" {{ 'checked' if system_config and
+                                system_config.allow_separate_accounts else '' }}>
                             <span class="toggle-slider"></span>
                         </label>
                     </div>
 
-                    <div id="instanceRequireEmailRow" class="settings-toggle-row {{ '' if system_config and system_config.allow_separate_accounts else 'hidden' }}">
+                    <div id="instanceRequireEmailRow"
+                        class="settings-toggle-row {{ '' if system_config and system_config.allow_separate_accounts else 'hidden' }}">
                         <div class="settings-toggle-text">
                             <label for="instanceRequireEmail">Require email confirmation</label>
-                            <span class="settings-hint">Require 6-digit OTP codes via Gmail SMTP for logins, registrations, and email changes.</span>
+                            <span class="settings-hint">Require 6-digit OTP codes via Gmail SMTP for logins,
+                                registrations, and email changes.</span>
                         </div>
                         <label class="toggle-switch" aria-label="Require email confirmation">
-                            <input type="checkbox" id="instanceRequireEmail" {{ 'checked' if (not system_config) or system_config.require_email_confirmation else '' }}>
+                            <input type="checkbox" id="instanceRequireEmail" {{ 'checked' if (not system_config) or
+                                system_config.require_email_confirmation else '' }}>
                             <span class="toggle-slider"></span>
                         </label>
                     </div>
 
-                    <div id="instanceSmtpBox" class="{{ '' if (system_config and system_config.allow_separate_accounts and system_config.require_email_confirmation) else 'hidden' }}">
+                    <div id="instanceSmtpBox"
+                        class="{{ '' if (system_config and system_config.allow_separate_accounts and system_config.require_email_confirmation) else 'hidden' }}">
                         <div class="form-control">
                             <label for="instanceSmtpEmail">Gmail Address</label>
-                            <input type="email" id="instanceSmtpEmail" class="form-input" value="{{ smtp_email }}" placeholder="{{ 'Configured via .env' if has_env_smtp else 'you@gmail.com' }}" autocomplete="off">
+                            <input type="email" id="instanceSmtpEmail" class="form-input" value="{{ smtp_email }}"
+                                placeholder="{{ 'Configured via .env' if has_env_smtp else 'you@gmail.com' }}"
+                                autocomplete="off">
                         </div>
 
                         <div class="form-control">
                             <label for="instanceSmtpPassword">Gmail App Password</label>
                             <div class="password-wrapper">
-                                <input type="password" id="instanceSmtpPassword" class="form-input" placeholder="{{ '•••••••••••• (saved)' if has_smtp_password else ('Configured via .env' if has_env_smtp else '16-character App Password') }}" autocomplete="off">
+                                <input type="password" id="instanceSmtpPassword" class="form-input"
+                                    placeholder="{{ '•••••••••••• (saved)' if has_smtp_password else ('Configured via .env' if has_env_smtp else '16-character App Password') }}"
+                                    autocomplete="off">
                                 <button type="button" class="password-toggle-btn" aria-label="Show password">
-                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-                                        <circle cx="12" cy="12" r="3"/>
+                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20"
+                                        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                        stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                        <circle cx="12" cy="12" r="3" />
                                     </svg>
-                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
-                                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
-                                        <line x1="1" y1="1" x2="23" y2="23"/>
+                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20"
+                                        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                        stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+                                        <path
+                                            d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
+                                        <line x1="1" y1="1" x2="23" y2="23" />
                                     </svg>
                                 </button>
                             </div>
@@ -166,25 +203,33 @@
                     </div>
 
                     <div id="instanceAdminPasswordBox" class="hidden">
-                        <p class="settings-hint">Set a login email and password for your admin account before enabling separate accounts (NVLearn signs in with email + password):</p>
+                        <p class="settings-hint">Set a login email and password for your admin account before enabling
+                            separate accounts (NVLearn signs in with email + password):</p>
                         {% if current_user.email == 'local@nvlearn.local' %}
                         <div class="form-control">
                             <label for="instanceAdminEmail">Admin Login Email</label>
-                            <input type="email" id="instanceAdminEmail" class="form-input" placeholder="you@example.com" maxlength="100" autocomplete="email">
+                            <input type="email" id="instanceAdminEmail" class="form-input" placeholder="you@example.com"
+                                maxlength="100" autocomplete="email">
                         </div>
                         {% endif %}
                         <div class="form-control">
                             <label for="instanceAdminPassword">Admin Password</label>
                             <div class="password-wrapper">
-                                <input type="password" id="instanceAdminPassword" class="form-input" minlength="6" autocomplete="new-password">
+                                <input type="password" id="instanceAdminPassword" class="form-input" minlength="6"
+                                    autocomplete="new-password">
                                 <button type="button" class="password-toggle-btn" aria-label="Show password">
-                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-                                        <circle cx="12" cy="12" r="3"/>
+                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20"
+                                        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                        stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                        <circle cx="12" cy="12" r="3" />
                                     </svg>
-                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
-                                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
-                                        <line x1="1" y1="1" x2="23" y2="23"/>
+                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20"
+                                        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                        stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+                                        <path
+                                            d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
+                                        <line x1="1" y1="1" x2="23" y2="23" />
                                     </svg>
                                 </button>
                             </div>
@@ -192,15 +237,21 @@
                         <div class="form-control">
                             <label for="instanceAdminConfirmPassword">Confirm Admin Password</label>
                             <div class="password-wrapper">
-                                <input type="password" id="instanceAdminConfirmPassword" class="form-input" minlength="6" autocomplete="new-password">
+                                <input type="password" id="instanceAdminConfirmPassword" class="form-input"
+                                    minlength="6" autocomplete="new-password">
                                 <button type="button" class="password-toggle-btn" aria-label="Show password">
-                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-                                        <circle cx="12" cy="12" r="3"/>
+                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20"
+                                        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                        stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                        <circle cx="12" cy="12" r="3" />
                                     </svg>
-                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
-                                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
-                                        <line x1="1" y1="1" x2="23" y2="23"/>
+                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20"
+                                        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                        stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+                                        <path
+                                            d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
+                                        <line x1="1" y1="1" x2="23" y2="23" />
                                     </svg>
                                 </button>
                             </div>
@@ -218,29 +269,30 @@
                 <h2>AI &amp; API Key</h2>
 
                 {% set cf_curated_models = [
-                    ('@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'Llama 3.3 70B Instruct FP8 Fast'),
-                    ('@cf/zai-org/glm-4.7-flash', 'GLM 4.7 Flash'),
-                    ('@cf/openai/gpt-oss-20b', 'GPT-OSS 20B'),
-                    ('@cf/qwen/qwen2.5-72b-instruct', 'Qwen 2.5 72B Instruct'),
-                    ('@cf/meta/llama-3.1-8b-instruct-fast', 'Llama 3.1 8B Instruct Fast')
+                ('@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'Llama 3.3 70B Instruct FP8 Fast'),
+                ('@cf/zai-org/glm-4.7-flash', 'GLM 4.7 Flash'),
+                ('@cf/openai/gpt-oss-20b', 'GPT-OSS 20B'),
+                ('@cf/qwen/qwen2.5-72b-instruct', 'Qwen 2.5 72B Instruct'),
+                ('@cf/meta/llama-3.1-8b-instruct-fast', 'Llama 3.1 8B Instruct Fast')
                 ] %}
                 {% set cf_curated_ids = cf_curated_models | map(attribute=0) | list %}
 
-                {% macro ai_role_subcard(role, cap, title, hint, provider, model, configured, has_gemini, gemini_mask, has_cf, cf_account_mask, oai_url, has_oai_key, oai_key_mask, has_oai, default_cf_model) %}
+                {% macro ai_role_subcard(role, cap, title, hint, provider, model, configured, has_gemini, gemini_mask,
+                has_cf, cf_account_mask, oai_url, has_oai_key, oai_key_mask, has_oai, default_cf_model) %}
                 <div class="settings-subcard" data-role="{{ role }}">
                     <div class="settings-subcard-header">
                         <h3>{{ title }}</h3>
                         <span id="{{ role }}StatusBadge" class="status-badge {{ 'active-key' if configured else '' }}">
                             {% if configured %}
-                                {% if provider == 'cloudflare' %}
-                                    Cloudflare configured
-                                {% elif provider == 'openai_compatible' %}
-                                    OpenAI-Compatible configured
-                                {% else %}
-                                    Gemini configured
-                                {% endif %}
+                            {% if provider == 'cloudflare' %}
+                            Cloudflare configured
+                            {% elif provider == 'openai_compatible' %}
+                            OpenAI-Compatible configured
                             {% else %}
-                                Not configured
+                            Gemini configured
+                            {% endif %}
+                            {% else %}
+                            Not configured
                             {% endif %}
                         </span>
                     </div>
@@ -249,31 +301,34 @@
                     <div class="form-control">
                         <label for="{{ role }}ProviderSelect">Provider</label>
                         <select id="{{ role }}ProviderSelect" class="form-input">
-                            <option value="gemini" {{ 'selected' if provider == 'gemini' else '' }}>Google Gemini</option>
-                            <option value="cloudflare" {{ 'selected' if provider == 'cloudflare' else '' }}>Cloudflare Workers AI</option>
-                            <option value="openai_compatible" {{ 'selected' if provider == 'openai_compatible' else '' }}>OpenAI-Compatible (Ollama, LM Studio, OpenRouter, Groq)</option>
+                            <option value="gemini" {{ 'selected' if provider=='gemini' else '' }}>Google Gemini</option>
+                            <option value="cloudflare" {{ 'selected' if provider=='cloudflare' else '' }}>Cloudflare
+                                Workers AI</option>
+                            <option value="openai_compatible" {{ 'selected' if provider=='openai_compatible' else '' }}>
+                                OpenAI-Compatible (Ollama, LM Studio, OpenRouter, Groq)</option>
                         </select>
                     </div>
 
-                    <div id="{{ role }}GeminiFields" class="role-provider-fields {{ '' if provider == 'gemini' else 'hidden' }}">
+                    <div id="{{ role }}GeminiFields"
+                        class="role-provider-fields {{ '' if provider == 'gemini' else 'hidden' }}">
                         <div class="form-control">
                             <label for="{{ role }}GeminiKeyInput">Gemini API Key</label>
                             <div class="password-wrapper">
-                                <input
-                                    type="password"
-                                    id="{{ role }}GeminiKeyInput"
-                                    class="form-input"
-                                    placeholder="{{ gemini_mask if has_gemini else 'AIzaSy...' }}"
-                                    autocomplete="off"
-                                >
+                                <input type="password" id="{{ role }}GeminiKeyInput" class="form-input"
+                                    placeholder="{{ gemini_mask if has_gemini else 'AIzaSy...' }}" autocomplete="off">
                                 <button type="button" class="password-toggle-btn" aria-label="Show password">
-                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-                                        <circle cx="12" cy="12" r="3"/>
+                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20"
+                                        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                        stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                        <circle cx="12" cy="12" r="3" />
                                     </svg>
-                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
-                                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
-                                        <line x1="1" y1="1" x2="23" y2="23"/>
+                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20"
+                                        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                        stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+                                        <path
+                                            d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
+                                        <line x1="1" y1="1" x2="23" y2="23" />
                                     </svg>
                                 </button>
                             </div>
@@ -283,115 +338,110 @@
                             {% set active_gem_model = model if (provider == 'gemini' and model) else 'auto' %}
                             <div class="model-select-row">
                                 <select id="{{ role }}GeminiModelSelect" class="form-input">
-                                    <option value="auto" {{ 'selected' if active_gem_model == 'auto' else '' }}>Auto (Best Available / Quota-Aware)</option>
+                                    <option value="auto" {{ 'selected' if active_gem_model=='auto' else '' }}>Auto (Best
+                                        Available / Quota-Aware)</option>
                                     {% if active_gem_model != 'auto' %}
                                     <option value="{{ active_gem_model }}" selected>{{ active_gem_model }}</option>
                                     {% endif %}
                                     <option value="__custom__">Enter custom model ID...</option>
                                 </select>
-                                <button type="button" id="{{ role }}GeminiFetchModelsBtn" class="button cancel">Fetch Models</button>
+                                <button type="button" id="{{ role }}GeminiFetchModelsBtn" class="button cancel">Fetch
+                                    Models</button>
                             </div>
-                            <input
-                                type="text"
-                                id="{{ role }}GeminiCustomModelInput"
-                                class="form-input custom-model-input hidden"
-                                placeholder="e.g. gemini-2.5-flash"
-                                autocomplete="off"
-                            >
+                            <input type="text" id="{{ role }}GeminiCustomModelInput"
+                                class="form-input custom-model-input hidden" placeholder="e.g. gemini-2.5-flash"
+                                autocomplete="off">
                         </div>
                     </div>
 
-                    <div id="{{ role }}CloudflareFields" class="role-provider-fields {{ '' if provider == 'cloudflare' else 'hidden' }}">
+                    <div id="{{ role }}CloudflareFields"
+                        class="role-provider-fields {{ '' if provider == 'cloudflare' else 'hidden' }}">
                         <div class="form-control">
                             <label for="{{ role }}CfAccountIdInput">Account ID</label>
-                            <input
-                                type="text"
-                                id="{{ role }}CfAccountIdInput"
-                                class="form-input"
+                            <input type="text" id="{{ role }}CfAccountIdInput" class="form-input"
                                 placeholder="{{ cf_account_mask if has_cf else '32-character Cloudflare Account ID' }}"
-                                autocomplete="off"
-                            >
+                                autocomplete="off">
                         </div>
                         <div class="form-control">
                             <label for="{{ role }}CfApiTokenInput">API Token</label>
                             <div class="password-wrapper">
-                                <input
-                                    type="password"
-                                    id="{{ role }}CfApiTokenInput"
-                                    class="form-input"
+                                <input type="password" id="{{ role }}CfApiTokenInput" class="form-input"
                                     placeholder="{{ '••••••••••••' if has_cf else 'Cloudflare API Token' }}"
-                                    autocomplete="off"
-                                >
+                                    autocomplete="off">
                                 <button type="button" class="password-toggle-btn" aria-label="Show password">
-                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-                                        <circle cx="12" cy="12" r="3"/>
+                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20"
+                                        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                        stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                        <circle cx="12" cy="12" r="3" />
                                     </svg>
-                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
-                                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
-                                        <line x1="1" y1="1" x2="23" y2="23"/>
+                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20"
+                                        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                        stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+                                        <path
+                                            d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
+                                        <line x1="1" y1="1" x2="23" y2="23" />
                                     </svg>
                                 </button>
                             </div>
                         </div>
                         <div class="form-control">
                             <label for="{{ role }}CfModelSelect">Model</label>
-                            {% set active_cf_model = model if (provider == 'cloudflare' and model) else default_cf_model %}
+                            {% set active_cf_model = model if (provider == 'cloudflare' and model) else default_cf_model
+                            %}
                             <select id="{{ role }}CfModelSelect" class="form-input">
                                 {% for cf_id, cf_label in cf_curated_models %}
-                                <option value="{{ cf_id }}" {{ 'selected' if active_cf_model == cf_id else '' }}>{{ cf_label }} ({{ cf_id }})</option>
+                                <option value="{{ cf_id }}" {{ 'selected' if active_cf_model==cf_id else '' }}>{{
+                                    cf_label }} ({{ cf_id }})</option>
                                 {% endfor %}
                                 {% if active_cf_model and active_cf_model not in cf_curated_ids %}
                                 <option value="{{ active_cf_model }}" selected>{{ active_cf_model }}</option>
                                 {% endif %}
                                 <option value="__custom__">Enter custom model ID...</option>
                             </select>
-                            <input
-                                type="text"
-                                id="{{ role }}CfCustomModelInput"
+                            <input type="text" id="{{ role }}CfCustomModelInput"
                                 class="form-input custom-model-input hidden"
-                                placeholder="e.g. @cf/meta/llama-3.3-70b-instruct-fp8-fast"
-                                autocomplete="off"
-                            >
+                                placeholder="e.g. @cf/meta/llama-3.3-70b-instruct-fp8-fast" autocomplete="off">
                         </div>
                     </div>
 
-                    <div id="{{ role }}OpenAiFields" class="role-provider-fields {{ '' if provider == 'openai_compatible' else 'hidden' }}">
+                    <div id="{{ role }}OpenAiFields"
+                        class="role-provider-fields {{ '' if provider == 'openai_compatible' else 'hidden' }}">
                         <div class="form-control">
                             <label for="{{ role }}OaiBaseUrlInput">Base URL</label>
-                            <input
-                                type="url"
-                                id="{{ role }}OaiBaseUrlInput"
-                                class="form-input"
-                                value="{{ oai_url }}"
-                                placeholder="http://localhost:11434/v1"
-                                autocomplete="off"
-                            >
+                            <input type="url" id="{{ role }}OaiBaseUrlInput" class="form-input" value="{{ oai_url }}"
+                                placeholder="http://localhost:11434/v1" autocomplete="off">
                             <div class="oai-preset-pills" role="group" aria-label="Provider Base URL presets">
-                                <button type="button" class="oai-preset-pill" data-url="http://localhost:11434/v1">Ollama</button>
-                                <button type="button" class="oai-preset-pill" data-url="http://localhost:1234/v1">LM Studio</button>
-                                <button type="button" class="oai-preset-pill" data-url="https://openrouter.ai/api/v1">OpenRouter</button>
-                                <button type="button" class="oai-preset-pill" data-url="https://api.groq.com/openai/v1">Groq</button>
+                                <button type="button" class="oai-preset-pill"
+                                    data-url="http://localhost:11434/v1">Ollama</button>
+                                <button type="button" class="oai-preset-pill" data-url="http://localhost:1234/v1">LM
+                                    Studio</button>
+                                <button type="button" class="oai-preset-pill"
+                                    data-url="https://openrouter.ai/api/v1">OpenRouter</button>
+                                <button type="button" class="oai-preset-pill"
+                                    data-url="https://api.groq.com/openai/v1">Groq</button>
                             </div>
                         </div>
                         <div class="form-control">
-                            <label for="{{ role }}OaiApiKeyInput">API Key <span class="settings-hint">(optional for local servers)</span></label>
+                            <label for="{{ role }}OaiApiKeyInput">API Key <span class="settings-hint">(optional for
+                                    local servers)</span></label>
                             <div class="password-wrapper">
-                                <input
-                                    type="password"
-                                    id="{{ role }}OaiApiKeyInput"
-                                    class="form-input"
+                                <input type="password" id="{{ role }}OaiApiKeyInput" class="form-input"
                                     placeholder="{{ oai_key_mask if has_oai_key else 'Leave blank for local Ollama / LM Studio' }}"
-                                    autocomplete="off"
-                                >
+                                    autocomplete="off">
                                 <button type="button" class="password-toggle-btn" aria-label="Show password">
-                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-                                        <circle cx="12" cy="12" r="3"/>
+                                    <svg class="icon-eye" xmlns="http://www.w3.org/2000/svg" width="20" height="20"
+                                        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                        stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                        <circle cx="12" cy="12" r="3" />
                                     </svg>
-                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
-                                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
-                                        <line x1="1" y1="1" x2="23" y2="23"/>
+                                    <svg class="icon-eye-off" xmlns="http://www.w3.org/2000/svg" width="20" height="20"
+                                        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                        stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+                                        <path
+                                            d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
+                                        <line x1="1" y1="1" x2="23" y2="23" />
                                     </svg>
                                 </button>
                             </div>
@@ -408,46 +458,45 @@
                                     {% endif %}
                                     <option value="__custom__">Enter custom model ID...</option>
                                 </select>
-                                <button type="button" id="{{ role }}OaiFetchModelsBtn" class="button cancel">Fetch Models</button>
+                                <button type="button" id="{{ role }}OaiFetchModelsBtn" class="button cancel">Fetch
+                                    Models</button>
                             </div>
-                            <input
-                                type="text"
-                                id="{{ role }}OaiCustomModelInput"
+                            <input type="text" id="{{ role }}OaiCustomModelInput"
                                 class="form-input custom-model-input hidden"
-                                placeholder="e.g. llama3.2, qwen2.5:14b, gpt-4o"
-                                autocomplete="off"
-                            >
+                                placeholder="e.g. llama3.2, qwen2.5:14b, gpt-4o" autocomplete="off">
                         </div>
                     </div>
 
                     <div class="settings-subcard-actions">
                         <button type="button" id="save{{ cap }}AiBtn" class="button">Save</button>
                         <button type="button" id="test{{ cap }}AiBtn" class="button cancel">Test Connection</button>
-                        <button type="button" id="remove{{ cap }}AiBtn" class="button danger {{ '' if (has_gemini or has_cf or has_oai or has_oai_key) else 'hidden' }}">Remove</button>
+                        <button type="button" id="remove{{ cap }}AiBtn"
+                            class="button danger {{ '' if (has_gemini or has_cf or has_oai or has_oai_key) else 'hidden' }}">Remove</button>
                     </div>
                 </div>
                 {% endmacro %}
 
                 <!-- Subcard 1: Note & Study Engine -->
                 {{ ai_role_subcard(
-                    'note', 'Note', 'Note & Study Engine',
-                    'Powers note generation, NVLearn AI chat responses, quizzes, flashcards, OCR diagram extraction, and automatic note title & tag generation.',
-                    note_provider, note_model, note_configured,
-                    note_has_gemini, note_gemini_mask,
-                    note_has_cf, note_cf_account_mask,
-                    note_oai_url, note_has_oai_key, note_oai_key_mask, note_has_oai,
-                    '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
+                'note', 'Note', 'Note & Study Engine',
+                'Powers note generation, NVLearn AI chat responses, quizzes, flashcards, OCR diagram extraction, and
+                automatic note title & tag generation.',
+                note_provider, note_model, note_configured,
+                note_has_gemini, note_gemini_mask,
+                note_has_cf, note_cf_account_mask,
+                note_oai_url, note_has_oai_key, note_oai_key_mask, note_has_oai,
+                '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
                 ) }}
 
                 <!-- Subcard 2: Intent Router -->
                 {{ ai_role_subcard(
-                    'router', 'Router', 'Intent Router',
-                    'Powers intent routing and query classification in NVLearn AI.',
-                    router_provider, router_model, router_configured,
-                    router_has_gemini, router_gemini_mask,
-                    router_has_cf, router_cf_account_mask,
-                    router_oai_url, router_has_oai_key, router_oai_key_mask, router_has_oai,
-                    '@cf/zai-org/glm-4.7-flash'
+                'router', 'Router', 'Intent Router',
+                'Powers intent routing and query classification in NVLearn AI.',
+                router_provider, router_model, router_configured,
+                router_has_gemini, router_gemini_mask,
+                router_has_cf, router_cf_account_mask,
+                router_oai_url, router_has_oai_key, router_oai_key_mask, router_has_oai,
+                '@cf/zai-org/glm-4.7-flash'
                 ) }}
 
                 <!-- Subcard 3: Study & Metadata Preferences -->
@@ -459,10 +508,12 @@
                     <div class="settings-toggle-row">
                         <div class="settings-toggle-text">
                             <label for="autoMetadataToggle">Background Note Title &amp; Tag Generation</label>
-                            <span class="settings-hint">Automatically generate tags and summaries for saved notes in the background.</span>
+                            <span class="settings-hint">Automatically generate tags and summaries for saved notes in the
+                                background.</span>
                         </div>
                         <label class="toggle-switch" aria-label="Background Note Title and Tag Generation">
-                            <input type="checkbox" id="autoMetadataToggle" {{ 'checked' if auto_metadata_enabled else '' }}>
+                            <input type="checkbox" id="autoMetadataToggle" {{ 'checked' if auto_metadata_enabled else ''
+                                }}>
                             <span class="toggle-slider"></span>
                         </label>
                     </div>
@@ -471,64 +522,46 @@
                         <label>Default Practice Generation Count</label>
                         <div class="segmented-control" id="practiceCountControl">
                             {% for count_opt in [5, 10, 15] %}
-                            <button
-                                type="button"
+                            <button type="button"
                                 class="segmented-btn {{ 'active' if default_practice_count == count_opt else '' }}"
-                                data-count="{{ count_opt }}"
-                            >{{ count_opt }}</button>
+                                data-count="{{ count_opt }}">{{ count_opt }}</button>
                             {% endfor %}
                         </div>
                     </div>
 
                     <div class="form-control">
                         <label for="ai-request-timeout">AI Response Timeout (seconds)</label>
-                        <input
-                            type="number"
-                            id="ai-request-timeout"
-                            class="form-input"
-                            min="15"
-                            max="600"
-                            step="5"
-                            value="{{ ai_request_timeout }}"
-                        >
-                        <span class="settings-hint">How long NVLearn waits for an AI response before timing out (15–600s). Increase this to 180–300s when running local Ollama or reasoning models.</span>
+                        <input type="number" id="ai-request-timeout" class="form-input" min="15" max="600" step="5"
+                            value="{{ ai_request_timeout }}">
+                        <span class="settings-hint">How long NVLearn waits for an AI response before timing out
+                            (15–600s). Increase this to 180–300s when running local Ollama or reasoning models.</span>
                     </div>
 
                     <div class="form-control">
                         <label for="ai-context-window">Context Window (tokens)</label>
-                        <input
-                            type="number"
-                            id="ai-context-window"
-                            class="form-input"
-                            min="2048"
-                            max="131072"
-                            step="512"
-                            value="{{ ai_context_window }}"
-                        >
-                        <div class="oai-preset-pills" id="contextWindowPresets" role="group" aria-label="Context Window presets">
+                        <input type="number" id="ai-context-window" class="form-input" min="2048" max="131072"
+                            step="512" value="{{ ai_context_window }}">
+                        <div class="oai-preset-pills" id="contextWindowPresets" role="group"
+                            aria-label="Context Window presets">
                             {% for ctx_opt in [4096, 8192, 16384, 32768, 65536] %}
-                            <button
-                                type="button"
+                            <button type="button"
                                 class="oai-preset-pill {{ 'active' if ai_context_window == ctx_opt else '' }}"
-                                data-tokens="{{ ctx_opt }}"
-                            >{{ '{:,}'.format(ctx_opt) }}</button>
+                                data-tokens="{{ ctx_opt }}">{{ '{:,}'.format(ctx_opt) }}</button>
                             {% endfor %}
                         </div>
-                        <span class="settings-hint">Maximum token budget for chat history and note context (2,048–131,072). Match or stay below your Ollama Context Length (4,096 default on &lt;24 GB VRAM) so system instructions aren't truncated.</span>
+                        <span class="settings-hint">Maximum token budget for chat history and note context
+                            (2,048–131,072). Match or stay below your Ollama Context Length (4,096 default on &lt;24 GB
+                            VRAM) so system instructions aren't truncated.</span>
                     </div>
 
                     <div class="form-control">
                         <div class="instructions-label-row">
                             <label for="customAiInstructions">Custom Study Instructions</label>
-                            <span id="customInstructionsCount" class="settings-hint">{{ custom_ai_instructions|length }}/500</span>
+                            <span id="customInstructionsCount" class="settings-hint">{{ custom_ai_instructions|length
+                                }}/500</span>
                         </div>
-                        <textarea
-                            id="customAiInstructions"
-                            class="form-input"
-                            maxlength="500"
-                            rows="3"
-                            placeholder="e.g., Explain concepts with concise bullet points and include real-world analogies."
-                        >{{ custom_ai_instructions }}</textarea>
+                        <textarea id="customAiInstructions" class="form-input" maxlength="500" rows="3"
+                            placeholder="e.g., Explain concepts with concise bullet points and include real-world analogies.">{{ custom_ai_instructions }}</textarea>
                     </div>
 
                     <div class="panel-actions">
@@ -539,9 +572,56 @@
 
             <section id="tab-breaks" class="settings-panel hidden" role="tabpanel">
                 <h2>Breaks</h2>
-                <div class="settings-placeholder-card">
-                    <h3>Coming Soon</h3>
-                    <p>Customize study break reminders and Pomodoro intervals here in a future update.</p>
+                <div class="settings-subcard">
+                    <div class="settings-subcard-header">
+                        <h3>Study Break Reminders</h3>
+                    </div>
+
+                    <div class="settings-toggle-row">
+                        <div class="settings-toggle-text">
+                            <label for="breakEnabledToggle">Enable Break Reminders</label>
+                            <span class="settings-hint">Show a quick break screen after you've been studying for a while
+                                — your notes and progress stay safe underneath</span>
+                        </div>
+                        <label class="toggle-switch" aria-label="Enable Break Reminders">
+                            <input type="checkbox" id="breakEnabledToggle" {{ 'checked' if break_enabled else '' }}>
+                            <span class="toggle-slider"></span>
+                        </label>
+                    </div>
+
+                    <div class="form-control">
+                        <label for="breakIntervalInput">Study Interval (minutes)</label>
+                        <input type="number" id="breakIntervalInput" class="form-input" min="5" max="180" step="1"
+                            value="{{ break_interval_minutes }}">
+                        <span class="settings-hint">How long you study before a break pops up (5–180 minutes,
+                            default 25).</span>
+                    </div>
+
+                    <div class="form-control">
+                        <label for="breakDurationInput">Break Duration (minutes)</label>
+                        <input type="number" id="breakDurationInput" class="form-input" min="1" max="30" step="1"
+                            value="{{ break_duration_minutes }}">
+                        <span class="settings-hint">How long each break lasts before you get back to studying (1–30
+                            minutes, default 1).</span>
+                    </div>
+
+                    <div class="settings-toggle-row">
+                        <div class="settings-toggle-text">
+                            <label for="breakSoundToggle">Soft Chime Sound</label>
+                            <span class="settings-hint">Play a gentle chime when a break starts and finishes (works
+                                even without internet).</span>
+                        </div>
+                        <label class="toggle-switch" aria-label="Soft Chime Sound">
+                            <input type="checkbox" id="breakSoundToggle" {{ 'checked' if break_sound_enabled else '' }}>
+                            <span class="toggle-slider"></span>
+                        </label>
+                    </div>
+
+                    <div class="panel-actions">
+                        <button type="button" id="saveBreakPrefsBtn" class="button">Save Break Settings</button>
+                        <span id="breakPrefsStatus" class="settings-inline-status" role="status"
+                            aria-live="polite"></span>
+                    </div>
                 </div>
             </section>
         </div>

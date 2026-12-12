@@ -475,3 +475,107 @@ def test_settings_endpoints_mask_raw_exceptions(logged_in_client, monkeypatch):
     not_found_api = logged_in_client.get("/api/nonexistent-endpoint")
     assert not_found_api.status_code == 404
     assert not_found_api.get_json()["error"] is True
+
+
+# ── Break Reminders ───────────────────────────────────────────────────────────
+
+
+def test_save_break_preferences_requires_login(client):
+    resp = client.post("/settings/save-break-preferences", json={})
+    assert resp.status_code == 302
+    assert "/login" in resp.headers["Location"]
+
+
+def test_save_break_preferences_persists_and_renders_overlay(logged_in_client, app):
+    from app.models import User
+
+    resp = logged_in_client.post(
+        "/settings/save-break-preferences",
+        json={
+            "break_enabled": False,
+            "break_interval_minutes": 45,
+            "break_duration_minutes": 5,
+            "break_sound_enabled": False,
+        },
+    )
+    assert resp.status_code == 200
+    payload = resp.get_json()
+    assert payload == {
+        "ok": True,
+        "breaks": {
+            "enabled": False,
+            "intervalMinutes": 45,
+            "durationMinutes": 5,
+            "soundEnabled": False,
+        },
+    }
+
+    with app.app_context():
+        user = User.query.filter_by(email="test@example.com").first()
+        assert user.break_enabled is False
+        assert user.break_interval_minutes == 45
+        assert user.break_duration_minutes == 5
+        assert user.break_sound_enabled is False
+
+    chat_page = logged_in_client.get("/ai-chat")
+    assert chat_page.status_code == 200
+    assert b'id="nvlearn-break-overlay"' in chat_page.data
+    assert b"window.NVLEARN_BREAK_CONFIG" in chat_page.data
+    assert b"/settings/#breaks" in chat_page.data
+    assert b"intervalMinutes: 45" in chat_page.data
+
+    settings_page = logged_in_client.get("/settings/")
+    assert settings_page.status_code == 200
+    assert b'id="saveBreakPrefsBtn"' in settings_page.data
+    assert b'value="45"' in settings_page.data
+    assert b'value="5"' in settings_page.data
+
+
+def test_break_overlay_not_rendered_on_auth_routes(client, logged_in_client):
+    anon_login = client.get("/login")
+    assert anon_login.status_code == 200
+    assert b"nvlearn-break-overlay" not in anon_login.data
+    assert b"NVLEARN_BREAK_CONFIG" not in anon_login.data
+
+    authed_login = logged_in_client.get("/login")
+    assert b"nvlearn-break-overlay" not in authed_login.data
+    assert b"NVLEARN_BREAK_CONFIG" not in authed_login.data
+
+
+def test_save_break_preferences_validation_and_error_masking(logged_in_client, monkeypatch):
+    bad_interval = logged_in_client.post(
+        "/settings/save-break-preferences",
+        json={"break_interval_minutes": 3, "break_duration_minutes": 1},
+    )
+    assert bad_interval.status_code == 400
+    assert bad_interval.get_json()["ok"] is False
+
+    bad_bool = logged_in_client.post(
+        "/settings/save-break-preferences",
+        json={"break_interval_minutes": True, "break_duration_minutes": 1},
+    )
+    assert bad_bool.status_code == 400
+
+    bad_duration = logged_in_client.post(
+        "/settings/save-break-preferences",
+        json={"break_interval_minutes": 25, "break_duration_minutes": 60},
+    )
+    assert bad_duration.status_code == 400
+    assert bad_duration.get_json()["ok"] is False
+
+    from app.settings import routes as settings_routes
+
+    def boom():
+        raise RuntimeError("sqlite3.OperationalError: C:\\secret\\notes.db locked")
+
+    monkeypatch.setattr(settings_routes.db.session, "commit", boom)
+    db_err = logged_in_client.post(
+        "/settings/save-break-preferences",
+        json={"break_interval_minutes": 25, "break_duration_minutes": 1},
+    )
+    assert db_err.status_code == 500
+    err_payload = db_err.get_json()
+    assert err_payload["ok"] is False
+    assert "sqlite3" not in err_payload["error"]
+    assert "C:\\secret" not in err_payload["error"]
+    assert "Could not save break settings" in err_payload["error"]

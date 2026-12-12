@@ -3737,3 +3737,116 @@ html.dark {
 .diagram-offline-notice.hidden {
     display: none;
 }
+
+.settings-inline-status {
+    font-size: 0.88rem;
+    color: var(--text-muted);
+    margin-left: 0.75rem;
+}
+
+.settings-inline-status.is-success {
+    color: var(--color-correct);
+}
+
+.settings-inline-status.is-error {
+    color: var(--color-danger);
+}
+
+.break-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 99999;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1.5rem;
+    background-color: rgba(15, 23, 42, 0.56);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+}
+
+.break-overlay.hidden,
+.break-overlay[hidden] {
+    display: none !important;
+}
+
+html.dark .break-overlay {
+    background-color: rgba(2, 6, 23, 0.72);
+}
+
+.break-modal-card {
+    width: 100%;
+    max-width: 460px;
+    background-color: var(--bg-card);
+    color: var(--text-main);
+    border: 1px solid var(--border-color);
+    border-radius: 16px;
+    box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28);
+    padding: 2rem 1.75rem 1.5rem;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.9rem;
+}
+
+.break-modal-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.3rem 0.8rem;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    background-color: var(--accent-soft);
+    color: var(--accent-text);
+    border: 1px solid var(--accent-border);
+}
+
+.break-modal-title {
+    margin: 0;
+    font-size: 1.5rem;
+    line-height: 1.25;
+    color: var(--text-main);
+}
+
+.break-modal-message {
+    margin: 0;
+    font-size: 0.98rem;
+    line-height: 1.55;
+    color: var(--text-muted);
+    max-width: 36ch;
+}
+
+.break-modal-countdown {
+    font-size: 3rem;
+    font-weight: 700;
+    line-height: 1.1;
+    letter-spacing: 0.04em;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-main);
+    background-color: var(--bg-subtle);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    padding: 0.65rem 1.4rem;
+    margin: 0.25rem 0;
+}
+
+.break-modal-actions {
+    display: flex;
+    justify-content: center;
+    width: 100%;
+    margin-top: 0.25rem;
+}
+
+.break-modal-footer-note {
+    margin: 0.5rem 0 0;
+    font-size: 0.78rem;
+    line-height: 1.45;
+    color: var(--text-muted);
+}
+
+.break-modal-footer-note a {
+    color: var(--accent-text);
+    text-decoration: underline;
+}

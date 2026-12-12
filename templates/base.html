@@ -289,10 +289,34 @@
         </div>
     </div>
 </div>
+{% if current_user.is_authenticated and request.endpoint not in ['auth.setup', 'auth.login', 'auth.register'] %}
+<div id="nvlearn-break-overlay" class="break-overlay hidden" hidden role="dialog" aria-modal="true" aria-labelledby="nvlearn-break-title">
+    <div class="break-modal-card">
+        <div class="break-modal-badge">Time for a quick break</div>
+        <h2 id="nvlearn-break-title" class="break-modal-title">Rest &amp; Recharge</h2>
+        <p id="nvlearn-break-message" class="break-modal-message">Look 20 feet away for 20 seconds to relax your eyes.</p>
+        <div id="nvlearn-break-countdown" class="break-modal-countdown" aria-live="polite">01:00</div>
+        <div class="break-modal-actions">
+            <button type="button" id="nvlearn-break-skip" class="button">Skip Break</button>
+        </div>
+        <p class="break-modal-footer-note">You can adjust or disable break reminders anytime in <a href="{{ url_for('settings.settings') }}#breaks">Settings &rarr; Breaks</a>.</p>
+    </div>
+</div>
+{% endif %}
         <script>
             window.NVLEARN_DRAWIO_BASE_URL = {{ drawio_base_url | tojson }};
             window.NVLEARN_DRAWIO_IS_LOCAL = {{ drawio_is_local | tojson }};
             window.NVLEARN_AI_TIMEOUT_SECONDS = {{ ai_request_timeout | tojson }};
+            {% if current_user.is_authenticated and request.endpoint not in ['auth.setup', 'auth.login', 'auth.register'] %}
+            window.NVLEARN_BREAK_CONFIG = {
+                userId: {{ current_user.id | tojson }},
+                enabled: {{ (True if current_user.break_enabled is none else current_user.break_enabled) | tojson }},
+                intervalMinutes: {{ (current_user.break_interval_minutes or 25) | tojson }},
+                durationMinutes: {{ (current_user.break_duration_minutes or 1) | tojson }},
+                soundEnabled: {{ (True if current_user.break_sound_enabled is none else current_user.break_sound_enabled) | tojson }},
+                settingsUrl: {{ (url_for('settings.settings') ~ '#breaks') | tojson }}
+            };
+            {% endif %}
         </script>
         <script src="{{ url_for('static', filename='vendor/marked/marked.min.js') }}"></script>
         <script src="{{ url_for('static', filename='vendor/dompurify/purify.min.js') }}"></script>

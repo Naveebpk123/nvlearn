@@ -144,6 +144,18 @@ def settings():
         or current_app.config.get("AI_REQUEST_TIMEOUT", 180),
         ai_context_window=getattr(current_user, "ai_context_window", None)
         or current_app.config.get("MAX_CONTEXT_TOKENS", 6000),
+        break_enabled=(
+            True
+            if getattr(current_user, "break_enabled", None) is None
+            else bool(current_user.break_enabled)
+        ),
+        break_interval_minutes=getattr(current_user, "break_interval_minutes", None) or 25,
+        break_duration_minutes=getattr(current_user, "break_duration_minutes", None) or 1,
+        break_sound_enabled=(
+            True
+            if getattr(current_user, "break_sound_enabled", None) is None
+            else bool(current_user.break_sound_enabled)
+        ),
         is_admin=bool(current_user.is_admin),
         smtp_email=config.smtp_email or "",
         has_smtp_password=bool(config.smtp_app_password_encrypted),
@@ -783,6 +795,75 @@ def save_ai_preferences():
         db.session.rollback()
         current_app.logger.error("[settings.save_ai_preferences] DB error: %s", e)
         return jsonify({"status": "error", "message": "Could not save AI preferences."}), 500
+
+
+@settings_bp.route("/save-break-preferences", methods=["POST"])
+@login_required
+def save_break_preferences():
+    """Save per-user study break reminder preferences."""
+    data = request.get_json(silent=True) or {}
+    break_enabled = bool(data.get("break_enabled", True))
+    break_sound_enabled = bool(data.get("break_sound_enabled", True))
+
+    raw_interval = data.get("break_interval_minutes")
+    raw_duration = data.get("break_duration_minutes")
+
+    if isinstance(raw_interval, bool):
+        return jsonify(
+            {"ok": False, "error": "Study interval must be between 5 and 180 minutes."}
+        ), 400
+    try:
+        interval_int = int(raw_interval)
+    except (TypeError, ValueError):
+        return jsonify(
+            {"ok": False, "error": "Study interval must be between 5 and 180 minutes."}
+        ), 400
+    if not (5 <= interval_int <= 180):
+        return jsonify(
+            {"ok": False, "error": "Study interval must be between 5 and 180 minutes."}
+        ), 400
+
+    if isinstance(raw_duration, bool):
+        return jsonify(
+            {"ok": False, "error": "Break duration must be between 1 and 30 minutes."}
+        ), 400
+    try:
+        duration_int = int(raw_duration)
+    except (TypeError, ValueError):
+        return jsonify(
+            {"ok": False, "error": "Break duration must be between 1 and 30 minutes."}
+        ), 400
+    if not (1 <= duration_int <= 30):
+        return jsonify(
+            {"ok": False, "error": "Break duration must be between 1 and 30 minutes."}
+        ), 400
+
+    try:
+        current_user.break_enabled = break_enabled
+        current_user.break_interval_minutes = interval_int
+        current_user.break_duration_minutes = duration_int
+        current_user.break_sound_enabled = break_sound_enabled
+        db.session.commit()
+        return jsonify(
+            {
+                "ok": True,
+                "breaks": {
+                    "enabled": break_enabled,
+                    "intervalMinutes": interval_int,
+                    "durationMinutes": duration_int,
+                    "soundEnabled": break_sound_enabled,
+                },
+            }
+        )
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception("[settings.save_break_preferences] Failed to save break settings")
+        return jsonify(
+            {
+                "ok": False,
+                "error": "Could not save break settings right now. Please try again.",
+            }
+        ), 500
 
 
 @settings_bp.route("/update-instance-auth", methods=["POST"])

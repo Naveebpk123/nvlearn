@@ -3,7 +3,7 @@ from typing import Any, Dict, List, Optional
 
 from flask_login import UserMixin
 from sqlalchemy import (
-    JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text,
+    JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -65,6 +65,18 @@ class User(db.Model, UserMixin):
     )
     ai_context_window: Mapped[Optional[int]] = mapped_column(
         Integer, nullable=True, default=6000
+    )
+    break_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("1")
+    )
+    break_interval_minutes: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=25, server_default=text("25")
+    )
+    break_duration_minutes: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default=text("1")
+    )
+    break_sound_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("1")
     )
     is_admin: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True, default=False)
     notes = relationship("Note", backref="author", lazy=True)
