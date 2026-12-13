@@ -1,25 +1,35 @@
+"""First-run setup, registration, login, 6-digit OTP verification, and logout routes."""
+
+import asyncio
 from datetime import datetime, timezone
+import logging
 import os
 import re
 import secrets
+from typing import Optional
 
-from flask import (
-    current_app, flash, redirect, render_template, request,
-    session, url_for, jsonify,
-)
-from flask_login import current_user, login_required, login_user, logout_user
+from fastapi import APIRouter, Depends, Form, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from werkzeug.security import check_password_hash, generate_password_hash
+from sqlalchemy.orm import Session
 
-from . import bp
+from email_service import send_email_threaded, test_smtp_connection
+from utils import create_code
+
 from ..config import Config
-from ..extensions import db
+from ..core.auth import get_current_user, login_user, logout_user, require_user
+from ..core.csrf import require_csrf
+from ..core.database import get_db
+from ..core.flash import flash
+from ..core.security import check_password_hash, generate_password_hash
+from ..core.templates import render_template
 from ..models import SystemConfig, User
 from ..services.auth_service import _clear_pending_auth, _verification_is_valid
-from ..settings.crypto import encrypt_secret
-from email_service import send_email_threaded, test_smtp_connection
-from forms import LoginForm, RegisterForm, VerificationForm
-from utils import create_code
+from ..settings.crypto import decrypt_secret, encrypt_secret
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
 
 SETUP_EMAIL_REGEX = re.compile(
     r"^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@"
@@ -29,360 +39,548 @@ SETUP_EMAIL_REGEX = re.compile(
 )
 
 
-@bp.route("/setup", methods=["GET", "POST"])
-def setup():
-    """First-run setup screen for choosing single-user local mode or multi-user mode."""
-    config = SystemConfig.get_config()
-    user_count = db.session.scalar(db.select(db.func.count(User.id))) or 0
+def _is_valid_email(email: str) -> bool:
+    return bool(
+        email and len(email) <= 100 and ".." not in email and SETUP_EMAIL_REGEX.match(email)
+    )
 
+
+def _safe_next_url(next_url: Optional[str]) -> Optional[str]:
+    if not next_url:
+        return None
+    if next_url.startswith("/") and not next_url.startswith("//"):
+        return next_url
+    return None
+
+
+@router.get("/setup", response_class=HTMLResponse, name="setup")
+def setup_page(request: Request, db: Session = Depends(get_db)):
+    """Render first-run setup screen when no users exist."""
+    config = SystemConfig.get_config(db)
+    user_count = db.scalar(select(func.count(User.id))) or 0
     if user_count > 0 or config.setup_completed:
-        if not config.allow_separate_accounts:
-            return redirect(url_for("main.home"))
-        return redirect(url_for("auth.login"))
+        target = "/" if not config.allow_separate_accounts else "/login"
+        return RedirectResponse(url=target, status_code=303)
 
     has_env_smtp = bool(os.getenv("EMAIL") and os.getenv("APP_PASSWORD"))
+    return render_template(request, "setup.html", has_env_smtp=has_env_smtp)
 
-    if request.method == "POST":
-        allow_separate = request.form.get("allow_separate_accounts") == "on"
 
-        if not allow_separate:
-            local_name = (request.form.get("local_username") or "").strip() or "Student"
-            try:
-                config.allow_separate_accounts = False
-                config.require_email_confirmation = False
-                config.setup_completed = True
+@router.post("/setup", response_class=HTMLResponse, name="setup")
+def setup_submit(
+    request: Request,
+    db: Session = Depends(get_db),
+    csrf_token: Optional[str] = Form(default=None),
+    allow_separate_accounts: Optional[str] = Form(default=None),
+    local_username: str = Form(default=""),
+    require_email_confirmation: Optional[str] = Form(default=None),
+    smtp_email: str = Form(default=""),
+    smtp_app_password: str = Form(default=""),
+    username: str = Form(default=""),
+    email: str = Form(default=""),
+    password: str = Form(default=""),
+    confirm_password: str = Form(default=""),
+):
+    """Handle first-run setup submission for single-user local or multi-user mode."""
+    require_csrf(request, csrf_token)
+    config = SystemConfig.get_config(db)
+    user_count = db.scalar(select(func.count(User.id))) or 0
+    if user_count > 0 or config.setup_completed:
+        target = "/" if not config.allow_separate_accounts else "/login"
+        return RedirectResponse(url=target, status_code=303)
 
-                local_user = User(
-                    name=local_name[:250],
-                    email="local@nvlearn.local",
-                    password=generate_password_hash(
-                        secrets.token_urlsafe(32),
-                        method="pbkdf2:sha256",
-                        salt_length=16,
-                    ),
-                    is_admin=True,
-                )
-                db.session.add(local_user)
-                db.session.commit()
-                login_user(local_user, remember=True)
-                flash(f"Welcome to NVLearn, {local_user.name}!", "success")
-                return redirect(url_for("main.home"))
-            except SQLAlchemyError as e:
-                db.session.rollback()
-                current_app.logger.error("[setup] DB error in local mode setup: %s", e)
-                flash("Could not complete setup. Please try again.", "error")
-                return render_template("setup.html", has_env_smtp=has_env_smtp)
+    has_env_smtp = bool(os.getenv("EMAIL") and os.getenv("APP_PASSWORD"))
+    allow_separate = allow_separate_accounts == "on"
 
-        # Multi-user mode
-        require_email_confirmation = request.form.get("require_email_confirmation") == "on"
-        smtp_email = (request.form.get("smtp_email") or "").strip()
-        smtp_app_password = (request.form.get("smtp_app_password") or "").strip()
-        username = (request.form.get("username") or "").strip()
-        email = (request.form.get("email") or "").strip().lower()
-        password = request.form.get("password") or ""
-        confirm_password = request.form.get("confirm_password") or ""
-
-        form_state = {
-            "allow_separate": True,
-            "require_email_confirmation": require_email_confirmation,
-            "smtp_email": smtp_email,
-            "username": username,
-            "email": email,
-        }
-
-        if not username or len(username) > 250:
-            flash("Admin username is required (max 250 characters).", "error")
-            return render_template("setup.html", has_env_smtp=has_env_smtp, **form_state)
-
-        if not email or len(email) > 100 or ".." in email or not SETUP_EMAIL_REGEX.match(email):
-            flash("Please enter a valid admin email address.", "error")
-            return render_template("setup.html", has_env_smtp=has_env_smtp, **form_state)
-
-        if len(password) < 6:
-            flash("Password must be at least 6 characters long.", "error")
-            return render_template("setup.html", has_env_smtp=has_env_smtp, **form_state)
-
-        if password != confirm_password:
-            flash("Passwords do not match.", "error")
-            return render_template("setup.html", has_env_smtp=has_env_smtp, **form_state)
-
-        if require_email_confirmation:
-            if (not smtp_email or not smtp_app_password) and not has_env_smtp:
-                flash("Gmail address and App Password are required when email confirmation is enabled.", "error")
-                return render_template("setup.html", has_env_smtp=has_env_smtp, **form_state)
-            if smtp_email and smtp_app_password:
-                config.smtp_email = smtp_email
-                config.smtp_app_password_encrypted = encrypt_secret(smtp_app_password)
-
+    if not allow_separate:
+        local_name = local_username.strip() or "Student"
         try:
-            config.allow_separate_accounts = True
-            config.require_email_confirmation = require_email_confirmation
+            config.allow_separate_accounts = False
+            config.require_email_confirmation = False
             config.setup_completed = True
 
-            admin_user = User(
-                name=username[:250],
-                email=email[:100],
+            local_user = User(
+                name=local_name[:250],
+                email="local@nvlearn.local",
                 password=generate_password_hash(
-                    password, method="pbkdf2:sha256", salt_length=16
+                    secrets.token_urlsafe(32),
+                    method="pbkdf2:sha256",
+                    salt_length=16,
                 ),
                 is_admin=True,
             )
-            db.session.add(admin_user)
-            db.session.commit()
-            login_user(admin_user, remember=True)
-            flash(f"Setup complete! Welcome, {admin_user.name}.", "success")
-            return redirect(url_for("main.home"))
+            db.add(local_user)
+            db.commit()
+            login_user(request, local_user)
+            flash(request, f"Welcome to NVLearn, {local_user.name}!", "success")
+            return RedirectResponse(url="/", status_code=303)
         except SQLAlchemyError as e:
-            db.session.rollback()
-            current_app.logger.error("[setup] DB error in multi-user setup: %s", e)
-            flash("Could not complete setup. Please try again.", "error")
-            return render_template("setup.html", has_env_smtp=has_env_smtp, **form_state)
+            db.rollback()
+            logger.error("[setup] DB error in local mode setup: %s", e)
+            flash(request, "Could not complete setup. Please try again.", "error")
+            return render_template(request, "setup.html", has_env_smtp=has_env_smtp)
 
-    return render_template("setup.html", has_env_smtp=has_env_smtp)
+    require_email = require_email_confirmation == "on"
+    clean_smtp_email = smtp_email.strip()
+    clean_smtp_pw = smtp_app_password.strip()
+    clean_username = username.strip()
+    clean_email = email.strip().lower()
+
+    form_state = {
+        "allow_separate": True,
+        "require_email_confirmation": require_email,
+        "smtp_email": clean_smtp_email,
+        "username": clean_username,
+        "email": clean_email,
+    }
+
+    if not clean_username or len(clean_username) > 250:
+        flash(request, "Admin username is required (max 250 characters).", "error")
+        return render_template(request, "setup.html", has_env_smtp=has_env_smtp, **form_state)
+
+    if not _is_valid_email(clean_email):
+        flash(request, "Please enter a valid admin email address.", "error")
+        return render_template(request, "setup.html", has_env_smtp=has_env_smtp, **form_state)
+
+    if len(password) < 6:
+        flash(request, "Password must be at least 6 characters long.", "error")
+        return render_template(request, "setup.html", has_env_smtp=has_env_smtp, **form_state)
+
+    if password != confirm_password:
+        flash(request, "Passwords do not match.", "error")
+        return render_template(request, "setup.html", has_env_smtp=has_env_smtp, **form_state)
+
+    if require_email:
+        if (not clean_smtp_email or not clean_smtp_pw) and not has_env_smtp:
+            flash(
+                request,
+                "Gmail address and App Password are required when email confirmation is enabled.",
+                "error",
+            )
+            return render_template(request, "setup.html", has_env_smtp=has_env_smtp, **form_state)
+        if clean_smtp_email and clean_smtp_pw:
+            config.smtp_email = clean_smtp_email
+            config.smtp_app_password_encrypted = encrypt_secret(clean_smtp_pw)
+
+    try:
+        config.allow_separate_accounts = True
+        config.require_email_confirmation = require_email
+        config.setup_completed = True
+
+        admin_user = User(
+            name=clean_username[:250],
+            email=clean_email[:100],
+            password=generate_password_hash(
+                password, method="pbkdf2:sha256", salt_length=16
+            ),
+            is_admin=True,
+        )
+        db.add(admin_user)
+        db.commit()
+        login_user(request, admin_user)
+        flash(request, f"Setup complete! Welcome, {admin_user.name}.", "success")
+        return RedirectResponse(url="/", status_code=303)
+    except SQLAlchemyError as e:
+        db.rollback()
+        logger.error("[setup] DB error in multi-user setup: %s", e)
+        flash(request, "Could not complete setup. Please try again.", "error")
+        return render_template(request, "setup.html", has_env_smtp=has_env_smtp, **form_state)
 
 
-@bp.route("/setup/test-smtp", methods=["POST"])
-def test_smtp():
+@router.post("/setup/test-smtp", name="test_smtp")
+async def test_smtp(
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user),
+):
     """Verify Gmail SMTP credentials during first-run setup or admin settings."""
-    config = SystemConfig.get_config()
-    if config.setup_completed and not (current_user.is_authenticated and current_user.is_admin):
-        return jsonify({"status": "error", "message": "Unauthorized."}), 403
+    config = SystemConfig.get_config(db)
+    if config.setup_completed and not (current_user is not None and current_user.is_admin):
+        return JSONResponse({"status": "error", "message": "Unauthorized."}, status_code=403)
 
-    data = request.get_json(silent=True) or {}
+    try:
+        data = await request.json()
+        if not isinstance(data, dict):
+            data = {}
+    except Exception:
+        data = {}
+
     smtp_email = (data.get("smtp_email") or "").strip()
     app_password = (data.get("smtp_app_password") or "").strip()
 
     if not smtp_email:
         smtp_email = config.smtp_email or os.getenv("EMAIL") or ""
     if not app_password and config.smtp_app_password_encrypted:
-        from ..settings.crypto import decrypt_secret
         app_password = decrypt_secret(config.smtp_app_password_encrypted) or ""
     if not app_password:
         app_password = os.getenv("APP_PASSWORD") or ""
 
-    ok, msg = test_smtp_connection(smtp_email, app_password)
+    ok, msg = await asyncio.to_thread(test_smtp_connection, smtp_email, app_password)
     if ok:
-        return jsonify({"status": "success", "message": msg})
-    return jsonify({"status": "error", "message": msg}), 400
+        return JSONResponse({"status": "success", "message": msg})
+    return JSONResponse({"status": "error", "message": msg}, status_code=400)
 
 
-@bp.route("/register", methods=["GET", "POST"])
-def register():
-    """Registration: supports optional email 2FA code or direct account creation."""
-    config = SystemConfig.get_config()
+@router.get("/register", response_class=HTMLResponse, name="register")
+def register_page(request: Request, db: Session = Depends(get_db)):
+    """Render registration or pending email verification form."""
+    config = SystemConfig.get_config(db)
     if not config.allow_separate_accounts:
-        return redirect(url_for("main.home"))
+        return RedirectResponse(url="/", status_code=303)
 
-    if session.get("pending_register"):
-        form = VerificationForm()
-        if form.validate_on_submit():
-            is_valid, message = _verification_is_valid(form.code.data.strip())
-            if not is_valid:
-                flash(message, "error")
-                return render_template(
-                    "register.html",
-                    form=form,
-                    show_code=True,
-                    verification_email=session.get("pending_auth_email"),
-                )
-            pending_register = session.get("pending_register")
-            try:
-                user = User(
-                    email=pending_register["email"],
-                    name=pending_register["name"],
-                    password=pending_register["password"],
-                )
-                db.session.add(user)
-                db.session.commit()
-                login_user(user, remember=True)
-                _clear_pending_auth()
-                flash(f"Created new account for {user.name}", "success")
-                return redirect(url_for("notes.notes"))
-            except IntegrityError as e:
-                db.session.rollback()
-                _clear_pending_auth()
-                current_app.logger.warning(
-                    "[register] Duplicate email on verification commit: %s", e
-                )
-                flash("That email address is already registered.", "error")
-            except SQLAlchemyError as e:
-                db.session.rollback()
-                current_app.logger.error("[register] DB error creating user: %s", e)
-                flash("An unexpected error occurred. Please try again.", "error")
+    if request.session.get("pending_register"):
         return render_template(
+            request,
             "register.html",
-            form=form,
             show_code=True,
-            verification_email=session.get("pending_auth_email"),
+            verification_email=request.session.get("pending_auth_email"),
+            errors={},
+            form_data={},
         )
 
-    form = RegisterForm()
-    if form.validate_on_submit():
-        try:
-            _clear_pending_auth()
-            existing_user = db.session.execute(
-                db.select(User).where(User.email == form.email.data)
-            ).scalar()
-            if existing_user:
-                flash("That email address is already registered.", "error")
-                return render_template("register.html", form=form, show_code=False)
+    return render_template(
+        request, "register.html", show_code=False, errors={}, form_data={}
+    )
 
-            hashed_password = generate_password_hash(
-                form.password.data, method="pbkdf2:sha256", salt_length=16
-            )
 
-            if not config.require_email_confirmation:
-                user = User(
-                    email=form.email.data,
-                    name=form.name.data,
-                    password=hashed_password,
-                )
-                db.session.add(user)
-                db.session.commit()
-                login_user(user, remember=True)
-                flash(f"Created new account for {user.name}", "success")
-                return redirect(url_for("main.home"))
+@router.post("/register", response_class=HTMLResponse, name="register")
+def register_submit(
+    request: Request,
+    db: Session = Depends(get_db),
+    csrf_token: Optional[str] = Form(default=None),
+    code: str = Form(default=""),
+    name: str = Form(default=""),
+    email: str = Form(default=""),
+    password: str = Form(default=""),
+):
+    """Handle account registration and optional 6-digit email OTP verification."""
+    require_csrf(request, csrf_token)
+    config = SystemConfig.get_config(db)
+    if not config.allow_separate_accounts:
+        return RedirectResponse(url="/", status_code=303)
 
-            verification_code = create_code()
-            session["pending_register"] = {
-                "name": form.name.data,
-                "email": form.email.data,
-                "password": hashed_password,
-            }
-            session["pending_auth_code"] = verification_code
-            session["pending_auth_expires_at"] = (
-                datetime.now(timezone.utc).timestamp() + Config.VERIFICATION_TTL_SECONDS
-            )
-            session["pending_auth_email"] = form.email.data
-            if not send_email_threaded(
-                form.email.data,
-                "Verify your NVLearn account",
-                f"Your 6-digit verification code is: {verification_code}\n\nThis code expires in 10 minutes.",
-            ):
-                raise RuntimeError("Failed to send verification email.")
+    if request.session.get("pending_register"):
+        submitted_code = code.strip()
+        errors: dict[str, str] = {}
+        if not submitted_code:
+            errors["code"] = "Verification code is required."
+        elif not re.fullmatch(r"\d{6}", submitted_code):
+            errors["code"] = "The code must be 6 digits."
 
-            flash(f"Type the 6 digit code sent to {form.email.data}.", "success")
+        if errors:
             return render_template(
+                request,
                 "register.html",
-                form=VerificationForm(),
                 show_code=True,
-                verification_email=form.email.data,
+                verification_email=request.session.get("pending_auth_email"),
+                errors=errors,
+                form_data={"code": submitted_code},
             )
+
+        is_valid, message = _verification_is_valid(request.session, submitted_code)
+        if not is_valid:
+            flash(request, message, "error")
+            return render_template(
+                request,
+                "register.html",
+                show_code=True,
+                verification_email=request.session.get("pending_auth_email"),
+                errors={},
+                form_data={"code": submitted_code},
+            )
+
+        pending_register = request.session.get("pending_register")
+        try:
+            user = User(
+                email=pending_register["email"],
+                name=pending_register["name"],
+                password=pending_register["password"],
+            )
+            db.add(user)
+            db.commit()
+            login_user(request, user)
+            _clear_pending_auth(request.session)
+            flash(request, f"Created new account for {user.name}", "success")
+            return RedirectResponse(url="/notes", status_code=303)
         except IntegrityError as e:
-            db.session.rollback()
-            current_app.logger.warning("[register] Duplicate email: %s", e)
-            flash("That email address is already registered.", "error")
+            db.rollback()
+            _clear_pending_auth(request.session)
+            logger.warning("[register] Duplicate email on verification commit: %s", e)
+            flash(request, "That email address is already registered.", "error")
         except SQLAlchemyError as e:
-            db.session.rollback()
-            current_app.logger.error("[register] DB error: %s", e)
-            flash("An unexpected error occurred. Please try again.", "error")
-        except Exception as e:
-            db.session.rollback()
-            current_app.logger.exception("[register] Unexpected error: %s", e)
-            flash("Failed to send email. Try to register again.", "error")
-    return render_template("register.html", form=form)
+            db.rollback()
+            logger.error("[register] DB error creating user: %s", e)
+            flash(request, "An unexpected error occurred. Please try again.", "error")
 
-
-@bp.route("/login", methods=["GET", "POST"])
-def login():
-    """Login: supports optional email 2FA code or direct credential sign-in."""
-    config = SystemConfig.get_config()
-    if not config.allow_separate_accounts:
-        return redirect(url_for("main.home"))
-
-    if session.get("pending_login"):
-        form = VerificationForm()
-        if form.validate_on_submit():
-            is_valid, message = _verification_is_valid(form.code.data.strip())
-            if not is_valid:
-                flash(message, "error")
-                return render_template(
-                    "login.html",
-                    form=form,
-                    show_code=True,
-                    verification_email=session.get("pending_auth_email"),
-                )
-            pending_login = session.get("pending_login")
-            try:
-                user = db.session.get(User, pending_login["user_id"])
-                if not user:
-                    _clear_pending_auth()
-                    flash(
-                        "Your account could not be found. Please login again.", "error"
-                    )
-                    return redirect(url_for("auth.login"))
-                login_user(user)
-                _clear_pending_auth()
-                flash(f"Welcome back {user.name}", "success")
-                return redirect(url_for("notes.notes"))
-            except SQLAlchemyError as e:
-                current_app.logger.error(
-                    "[login] DB error during verification: %s", e
-                )
-                flash("Internal database communication mismatch.", "error")
         return render_template(
-            "login.html",
-            form=form,
-            show_code=True,
-            verification_email=session.get("pending_auth_email"),
+            request,
+            "register.html",
+            show_code=False,
+            errors={},
+            form_data={},
         )
 
-    form = LoginForm()
-    if form.validate_on_submit():
-        try:
-            _clear_pending_auth()
-            user = db.session.execute(
-                db.select(User).where(User.email == form.email.data)
-            ).scalar()
-            if user and check_password_hash(user.password, form.password.data):
-                if not config.require_email_confirmation:
-                    login_user(user, remember=True)
-                    flash(f"Welcome back {user.name}", "success")
-                    next_url = request.args.get("next")
-                    return redirect(next_url or url_for("main.home"))
+    clean_name = name.strip()
+    clean_email = email.strip()
+    form_data = {"name": clean_name, "email": clean_email}
+    errors = {}
+    if not clean_name:
+        errors["name"] = "This field is required."
+    elif len(clean_name) > 250:
+        errors["name"] = "Field cannot be longer than 250 characters."
+    if not clean_email:
+        errors["email"] = "This field is required."
+    elif not _is_valid_email(clean_email):
+        errors["email"] = "Invalid email address."
+    if not password:
+        errors["password"] = "This field is required."
+    elif len(password) < 6:
+        errors["password"] = "Field must be at least 6 characters long."
 
-                verification_code = create_code()
-                session["pending_login"] = {"user_id": user.id}
-                session["pending_auth_code"] = verification_code
-                session["pending_auth_expires_at"] = (
-                    datetime.now(timezone.utc).timestamp()
-                    + Config.VERIFICATION_TTL_SECONDS
-                )
-                session["pending_auth_email"] = user.email
-                send_email_threaded(
-                    user.email,
-                    "Verify your NVLearn login",
-                    f"Your 6-digit verification code is: {verification_code}\n\nThis code expires in 10 minutes.",
-                )
-                flash(f"Type the 6 digit code sent to {user.email}.", "success")
-                return render_template(
-                    "login.html",
-                    form=VerificationForm(),
-                    show_code=True,
-                    verification_email=user.email,
-                )
-            else:
-                flash("Incorrect login credentials.", "error")
-        except SQLAlchemyError as e:
-            current_app.logger.error(
-                "[login] DB error during login for email=%s: %s",
-                form.email.data, e,
-            )
-            flash("Internal database communication mismatch.", "error")
-    return render_template("login.html", form=form, show_code=False)
-
-
-@bp.route("/logout", methods=["GET", "POST"])
-@login_required
-def logout():
-    config = SystemConfig.get_config()
-    if not config.allow_separate_accounts:
-        return redirect(url_for("main.home"))
+    if errors:
+        return render_template(
+            request, "register.html", show_code=False, errors=errors, form_data=form_data
+        )
 
     try:
-        logout_user()
-        current_app.logger.info("[logout] User logged out successfully.")
-        return jsonify(["Logged out successfully", "success"])
+        _clear_pending_auth(request.session)
+        existing_user = db.scalars(
+            select(User).where(User.email == clean_email)
+        ).first()
+        if existing_user:
+            flash(request, "That email address is already registered.", "error")
+            return render_template(
+                request, "register.html", show_code=False, errors={}, form_data=form_data
+            )
+
+        hashed_password = generate_password_hash(
+            password, method="pbkdf2:sha256", salt_length=16
+        )
+
+        if not config.require_email_confirmation:
+            user = User(
+                email=clean_email,
+                name=clean_name,
+                password=hashed_password,
+            )
+            db.add(user)
+            db.commit()
+            login_user(request, user)
+            flash(request, f"Created new account for {user.name}", "success")
+            return RedirectResponse(url="/", status_code=303)
+
+        verification_code = create_code()
+        request.session["pending_register"] = {
+            "name": clean_name,
+            "email": clean_email,
+            "password": hashed_password,
+        }
+        request.session["pending_auth_code"] = verification_code
+        request.session["pending_auth_expires_at"] = (
+            datetime.now(timezone.utc).timestamp() + Config.VERIFICATION_TTL_SECONDS
+        )
+        request.session["pending_auth_email"] = clean_email
+        if not send_email_threaded(
+            clean_email,
+            "Verify your NVLearn account",
+            f"Your 6-digit verification code is: {verification_code}\n\nThis code expires in 10 minutes.",
+        ):
+            raise RuntimeError("Failed to send verification email.")
+
+        flash(request, f"Type the 6 digit code sent to {clean_email}.", "success")
+        return render_template(
+            request,
+            "register.html",
+            show_code=True,
+            verification_email=clean_email,
+            errors={},
+            form_data={},
+        )
+    except IntegrityError as e:
+        db.rollback()
+        logger.warning("[register] Duplicate email: %s", e)
+        flash(request, "That email address is already registered.", "error")
+    except SQLAlchemyError as e:
+        db.rollback()
+        logger.error("[register] DB error: %s", e)
+        flash(request, "An unexpected error occurred. Please try again.", "error")
     except Exception as e:
-        current_app.logger.error("[logout] Logout failed: %s", e)
-        return jsonify(["Logout failed", "error"])
+        db.rollback()
+        logger.exception("[register] Unexpected error: %s", e)
+        flash(request, "Failed to send email. Try to register again.", "error")
+
+    return render_template(
+        request, "register.html", show_code=False, errors={}, form_data=form_data
+    )
+
+
+@router.get("/login", response_class=HTMLResponse, name="login")
+def login_page(request: Request, db: Session = Depends(get_db)):
+    """Render login or pending email verification form."""
+    config = SystemConfig.get_config(db)
+    if not config.allow_separate_accounts:
+        return RedirectResponse(url="/", status_code=303)
+
+    if request.session.get("pending_login"):
+        return render_template(
+            request,
+            "login.html",
+            show_code=True,
+            verification_email=request.session.get("pending_auth_email"),
+            errors={},
+            form_data={},
+        )
+
+    return render_template(
+        request, "login.html", show_code=False, errors={}, form_data={}
+    )
+
+
+@router.post("/login", response_class=HTMLResponse, name="login")
+def login_submit(
+    request: Request,
+    db: Session = Depends(get_db),
+    csrf_token: Optional[str] = Form(default=None),
+    code: str = Form(default=""),
+    email: str = Form(default=""),
+    password: str = Form(default=""),
+):
+    """Handle login credentials and optional 6-digit email OTP verification."""
+    require_csrf(request, csrf_token)
+    config = SystemConfig.get_config(db)
+    if not config.allow_separate_accounts:
+        return RedirectResponse(url="/", status_code=303)
+
+    if request.session.get("pending_login"):
+        submitted_code = code.strip()
+        errors: dict[str, str] = {}
+        if not submitted_code:
+            errors["code"] = "Verification code is required."
+        elif not re.fullmatch(r"\d{6}", submitted_code):
+            errors["code"] = "The code must be 6 digits."
+
+        if errors:
+            return render_template(
+                request,
+                "login.html",
+                show_code=True,
+                verification_email=request.session.get("pending_auth_email"),
+                errors=errors,
+                form_data={"code": submitted_code},
+            )
+
+        is_valid, message = _verification_is_valid(request.session, submitted_code)
+        if not is_valid:
+            flash(request, message, "error")
+            return render_template(
+                request,
+                "login.html",
+                show_code=True,
+                verification_email=request.session.get("pending_auth_email"),
+                errors={},
+                form_data={"code": submitted_code},
+            )
+
+        pending_login = request.session.get("pending_login")
+        try:
+            user = db.get(User, pending_login["user_id"])
+            if not user:
+                _clear_pending_auth(request.session)
+                flash(
+                    request,
+                    "Your account could not be found. Please login again.",
+                    "error",
+                )
+                return RedirectResponse(url="/login", status_code=303)
+            login_user(request, user)
+            _clear_pending_auth(request.session)
+            flash(request, f"Welcome back {user.name}", "success")
+            return RedirectResponse(url="/notes", status_code=303)
+        except SQLAlchemyError as e:
+            logger.error("[login] DB error during verification: %s", e)
+            flash(request, "Internal database communication mismatch.", "error")
+
+        return render_template(
+            request,
+            "login.html",
+            show_code=True,
+            verification_email=request.session.get("pending_auth_email"),
+            errors={},
+            form_data={},
+        )
+
+    clean_email = email.strip()
+    form_data = {"email": clean_email}
+    errors = {}
+    if not clean_email:
+        errors["email"] = "This field is required."
+    elif not _is_valid_email(clean_email):
+        errors["email"] = "Invalid email address."
+    if not password:
+        errors["password"] = "This field is required."
+
+    if errors:
+        return render_template(
+            request, "login.html", show_code=False, errors=errors, form_data=form_data
+        )
+
+    try:
+        _clear_pending_auth(request.session)
+        user = db.scalars(select(User).where(User.email == clean_email)).first()
+        if user and check_password_hash(user.password, password):
+            if not config.require_email_confirmation:
+                login_user(request, user)
+                flash(request, f"Welcome back {user.name}", "success")
+                next_url = _safe_next_url(request.query_params.get("next"))
+                return RedirectResponse(url=next_url or "/", status_code=303)
+
+            verification_code = create_code()
+            request.session["pending_login"] = {"user_id": user.id}
+            request.session["pending_auth_code"] = verification_code
+            request.session["pending_auth_expires_at"] = (
+                datetime.now(timezone.utc).timestamp() + Config.VERIFICATION_TTL_SECONDS
+            )
+            request.session["pending_auth_email"] = user.email
+            send_email_threaded(
+                user.email,
+                "Verify your NVLearn login",
+                f"Your 6-digit verification code is: {verification_code}\n\nThis code expires in 10 minutes.",
+            )
+            flash(request, f"Type the 6 digit code sent to {user.email}.", "success")
+            return render_template(
+                request,
+                "login.html",
+                show_code=True,
+                verification_email=user.email,
+                errors={},
+                form_data={},
+            )
+        else:
+            flash(request, "Incorrect login credentials.", "error")
+    except SQLAlchemyError as e:
+        logger.error("[login] DB error during login for email=%s: %s", clean_email, e)
+        flash(request, "Internal database communication mismatch.", "error")
+
+    return render_template(
+        request, "login.html", show_code=False, errors={}, form_data=form_data
+    )
+
+
+@router.api_route("/logout", methods=["GET", "POST"], name="logout")
+def logout(
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
+):
+    """Log out the current user when running in multi-user mode."""
+    config = SystemConfig.get_config(db)
+    if not config.allow_separate_accounts:
+        return RedirectResponse(url="/", status_code=303)
+
+    try:
+        logout_user(request)
+        logger.info("[logout] User logged out successfully.")
+        return JSONResponse(["Logged out successfully", "success"])
+    except Exception as e:
+        logger.error("[logout] Logout failed: %s", e)
+        return JSONResponse(["Logout failed", "error"])

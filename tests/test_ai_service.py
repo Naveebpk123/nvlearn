@@ -110,9 +110,8 @@ def test_ask_gemini_raises_missing_api_key_without_user_keys(app):
         router_cf_api_token_encrypted=None,
         default_practice_count=10,
     )
-    with app.app_context():
-        with pytest.raises(ai_service.MissingAPIKeyError):
-            ai_service.ask_gemini("hello", "summarize", user=user)
+    with pytest.raises(ai_service.MissingAPIKeyError):
+        ai_service.ask_gemini("hello", "summarize", user=user)
 
 
 def test_ask_gemini_detect_regions_requires_gemini_key(app):
@@ -121,21 +120,20 @@ def test_ask_gemini_detect_regions_requires_gemini_key(app):
     import ai_service
     from app.settings.crypto import encrypt_secret
 
-    with app.app_context():
-        user_cf_only = SimpleNamespace(
-            note_ai_provider="cloudflare",
-            note_gemini_key_encrypted=None,
-            note_cf_account_id_encrypted=encrypt_secret("acct1234"),
-            note_cf_api_token_encrypted=encrypt_secret("tok1234"),
-            router_ai_provider="cloudflare",
-            router_gemini_key_encrypted=None,
-            router_cf_account_id_encrypted=None,
-            router_cf_api_token_encrypted=None,
-            default_practice_count=10,
-        )
-        with pytest.raises(ai_service.MissingAPIKeyError) as exc_info:
-            ai_service.ask_gemini(["img"], "detect_regions", user=user_cf_only)
-        assert "Google Gemini" in str(exc_info.value)
+    user_cf_only = SimpleNamespace(
+        note_ai_provider="cloudflare",
+        note_gemini_key_encrypted=None,
+        note_cf_account_id_encrypted=encrypt_secret("acct1234"),
+        note_cf_api_token_encrypted=encrypt_secret("tok1234"),
+        router_ai_provider="cloudflare",
+        router_gemini_key_encrypted=None,
+        router_cf_account_id_encrypted=None,
+        router_cf_api_token_encrypted=None,
+        default_practice_count=10,
+    )
+    with pytest.raises(ai_service.MissingAPIKeyError) as exc_info:
+        ai_service.ask_gemini(["img"], "detect_regions", user=user_cf_only)
+    assert "Google Gemini" in str(exc_info.value)
 
 
 def test_generate_meta_data_skips_notes_without_user_keys(app, db, user, monkeypatch):
@@ -150,8 +148,8 @@ def test_generate_meta_data_skips_notes_without_user_keys(app, db, user, monkeyp
         user_id=user.id,
         meta_data={"tags": ["error"], "is_invalid": True},
     )
-    db.session.add(note)
-    db.session.commit()
+    db.add(note)
+    db.commit()
 
     called = False
 
@@ -215,26 +213,25 @@ def test_pinned_gemini_model_does_not_fallback_on_error(app, monkeypatch):
 
     monkeypatch.setattr(ai_service.genai, "Client", FakeClient)
 
-    with app.app_context():
-        pinned_user = SimpleNamespace(
-            note_ai_provider="gemini",
-            note_gemini_key_encrypted=encrypt_secret("AIza-pinned-test"),
-            note_ai_model="gemini-2.5-flash",
-            default_practice_count=10,
-        )
-        res = ai_service.ask_gemini("hello", "summarize", user=pinned_user)
-        assert ai_service.is_ai_error(res)
-        assert called_models == ["gemini-2.5-flash"]
+    pinned_user = SimpleNamespace(
+        note_ai_provider="gemini",
+        note_gemini_key_encrypted=encrypt_secret("AIza-pinned-test"),
+        note_ai_model="gemini-2.5-flash",
+        default_practice_count=10,
+    )
+    res = ai_service.ask_gemini("hello", "summarize", user=pinned_user)
+    assert ai_service.is_ai_error(res)
+    assert called_models == ["gemini-2.5-flash"]
 
-        called_models.clear()
-        auto_user = SimpleNamespace(
-            note_ai_provider="gemini",
-            note_gemini_key_encrypted=encrypt_secret("AIza-auto-test"),
-            note_ai_model="auto",
-            default_practice_count=10,
-        )
-        ai_service.ask_gemini("hello", "summarize", user=auto_user)
-        assert len(called_models) == 2
+    called_models.clear()
+    auto_user = SimpleNamespace(
+        note_ai_provider="gemini",
+        note_gemini_key_encrypted=encrypt_secret("AIza-auto-test"),
+        note_ai_model="auto",
+        default_practice_count=10,
+    )
+    ai_service.ask_gemini("hello", "summarize", user=auto_user)
+    assert len(called_models) == 2
 
 
 def test_openai_compatible_router_and_actions(app, monkeypatch):
@@ -285,31 +282,30 @@ def test_openai_compatible_router_and_actions(app, monkeypatch):
         custom_ai_instructions="",
     )
 
-    with app.app_context():
-        router_res = ai_service.ask_intent_router(
-            [{"role": "user", "contents": "hi"}],
-            username="alice",
-            chat_only=True,
-            user=user,
-        )
-        assert router_res == {"action": ["chat"], "content": ["hello world"]}
-        assert posted_payloads[0][0] == "http://localhost:11434/v1/chat/completions"
-        assert posted_payloads[0][2]["response_format"]["type"] == "json_schema"
-        assert posted_payloads[0][2]["response_format"]["json_schema"]["name"] == "nvlearn_response"
-        assert posted_payloads[1][2]["response_format"] == {"type": "json_object"}
-        assert "response_format" not in posted_payloads[2][2]
-        assert posted_payloads[0][3] == (10, 180)
+    router_res = ai_service.ask_intent_router(
+        [{"role": "user", "contents": "hi"}],
+        username="alice",
+        chat_only=True,
+        user=user,
+    )
+    assert router_res == {"action": ["chat"], "content": ["hello world"]}
+    assert posted_payloads[0][0] == "http://localhost:11434/v1/chat/completions"
+    assert posted_payloads[0][2]["response_format"]["type"] == "json_schema"
+    assert posted_payloads[0][2]["response_format"]["json_schema"]["name"] == "nvlearn_response"
+    assert posted_payloads[1][2]["response_format"] == {"type": "json_object"}
+    assert "response_format" not in posted_payloads[2][2]
+    assert posted_payloads[0][3] == (10, 180)
 
-        posted_payloads.clear()
-        note_res = ai_service.ask_gemini("make note", "create_note", user=user)
-        assert json.loads(note_res)["title"] == "Test Title"
-        assert posted_payloads[0][2]["model"] == "qwen2.5:14b"
+    posted_payloads.clear()
+    note_res = ai_service.ask_gemini("make note", "create_note", user=user)
+    assert json.loads(note_res)["title"] == "Test Title"
+    assert posted_payloads[0][2]["model"] == "qwen2.5:14b"
 
-        cards_res = ai_service.ask_gemini("make flashcards", "create_flashcards", count=1, user=user)
-        assert cards_res == [{"question": "Q1", "answer": "A1"}]
+    cards_res = ai_service.ask_gemini("make flashcards", "create_flashcards", count=1, user=user)
+    assert cards_res == [{"question": "Q1", "answer": "A1"}]
 
-        html_out, md_out = ai_service.ask_gemini("summarize this", "note_action", user=user)
-        assert isinstance(html_out, str) and isinstance(md_out, str) and len(md_out) > 0
+    html_out, md_out = ai_service.ask_gemini("summarize this", "note_action", user=user)
+    assert isinstance(html_out, str) and isinstance(md_out, str) and len(md_out) > 0
 
 
 def test_user_ai_timeout_clamping_and_read_timeout_error(app, monkeypatch):
@@ -317,46 +313,45 @@ def test_user_ai_timeout_clamping_and_read_timeout_error(app, monkeypatch):
     import requests as req_lib
     import ai_service
 
-    with app.app_context():
-        assert ai_service._get_user_ai_timeout(SimpleNamespace(ai_request_timeout=None)) == 180
-        assert ai_service._get_user_ai_timeout(SimpleNamespace(ai_request_timeout=5)) == 15
-        assert ai_service._get_user_ai_timeout(SimpleNamespace(ai_request_timeout=999)) == 600
-        assert ai_service._get_user_ai_timeout(SimpleNamespace(ai_request_timeout=240)) == 240
+    assert ai_service._get_user_ai_timeout(SimpleNamespace(ai_request_timeout=None)) == 180
+    assert ai_service._get_user_ai_timeout(SimpleNamespace(ai_request_timeout=5)) == 15
+    assert ai_service._get_user_ai_timeout(SimpleNamespace(ai_request_timeout=999)) == 600
+    assert ai_service._get_user_ai_timeout(SimpleNamespace(ai_request_timeout=240)) == 240
 
-        seen_timeouts = []
+    seen_timeouts = []
 
-        def fake_post_timeout(url, headers=None, json=None, timeout=None):
-            seen_timeouts.append(timeout)
-            raise req_lib.exceptions.ReadTimeout("timed out reading response")
+    def fake_post_timeout(url, headers=None, json=None, timeout=None):
+        seen_timeouts.append(timeout)
+        raise req_lib.exceptions.ReadTimeout("timed out reading response")
 
-        monkeypatch.setattr(ai_service.requests, "post", fake_post_timeout)
+    monkeypatch.setattr(ai_service.requests, "post", fake_post_timeout)
 
-        timeout_user = SimpleNamespace(
-            router_ai_provider="openai_compatible",
-            router_oai_base_url="http://localhost:11434/v1",
-            router_ai_model="llama3.2",
-            router_oai_key_encrypted=None,
-            note_ai_provider="openai_compatible",
-            note_oai_base_url="http://localhost:11434/v1",
-            note_ai_model="llama3.2",
-            note_oai_key_encrypted=None,
-            ai_request_timeout=240,
-            default_practice_count=10,
-            custom_ai_instructions="",
-        )
+    timeout_user = SimpleNamespace(
+        router_ai_provider="openai_compatible",
+        router_oai_base_url="http://localhost:11434/v1",
+        router_ai_model="llama3.2",
+        router_oai_key_encrypted=None,
+        note_ai_provider="openai_compatible",
+        note_oai_base_url="http://localhost:11434/v1",
+        note_ai_model="llama3.2",
+        note_oai_key_encrypted=None,
+        ai_request_timeout=240,
+        default_practice_count=10,
+        custom_ai_instructions="",
+    )
 
-        router_res = ai_service.ask_intent_router(
-            [{"role": "user", "contents": "hi"}],
-            chat_only=True,
-            user=timeout_user,
-        )
-        assert router_res["error"] is True
-        assert router_res["type"] == "timeout"
-        assert "Settings" in router_res["msg"]
-        assert "240s" in router_res["msg"]
+    router_res = ai_service.ask_intent_router(
+        [{"role": "user", "contents": "hi"}],
+        chat_only=True,
+        user=timeout_user,
+    )
+    assert router_res["error"] is True
+    assert router_res["type"] == "timeout"
+    assert "Settings" in router_res["msg"]
+    assert "240s" in router_res["msg"]
 
-        note_res = ai_service.ask_gemini("hello", "summarize", user=timeout_user)
-        assert note_res["error"] is True
-        assert note_res["type"] == "timeout"
-        assert "Settings" in note_res["msg"]
-        assert seen_timeouts == [(10, 240), (10, 240)]
+    note_res = ai_service.ask_gemini("hello", "summarize", user=timeout_user)
+    assert note_res["error"] is True
+    assert note_res["type"] == "timeout"
+    assert "Settings" in note_res["msg"]
+    assert seen_timeouts == [(10, 240), (10, 240)]

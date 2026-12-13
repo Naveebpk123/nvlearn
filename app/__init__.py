@@ -1,217 +1,218 @@
-import logging
-import os
+"""FastAPI application factory, middleware, error handlers, and APScheduler lifespan."""
 
-from flask import Flask, jsonify, redirect, render_template, request, url_for
-from flask_login import current_user, login_user
+from contextlib import asynccontextmanager
+import json
+import logging
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import func, select
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.sessions import SessionMiddleware
 
 from .config import Config
-from .extensions import db, login_manager, migrate
+from .core.auth import (
+    LoginRedirectRequired,
+    is_api_request,
+    load_request_user,
+)
+from .core.context import app_config_var, current_db_var, current_user_var
+from .core.database import Base, SessionLocal, create_engine_and_session
+from .core.flash import is_fetch_or_json_request
+from .core.templates import STATIC_DIR, render_template
+from .jobs import start_scheduler, stop_scheduler
+from .models import SystemConfig, User
+
+logger = logging.getLogger(__name__)
 
 
-import sqlite3
-from sqlalchemy import event
-from sqlalchemy.engine import Engine
-
-@event.listens_for(Engine, "connect")
-def _set_sqlite_pragma(dbapi_connection, connection_record):
-    """Enable WAL mode and a 30s busy timeout on SQLite connections to reduce lock errors."""
-    print(f"[sqlite] connect fired for {type(dbapi_connection).__module__}.{type(dbapi_connection).__name__}")
-    if not isinstance(dbapi_connection, sqlite3.Connection):
-        print(f"[sqlite] NOT a sqlite3.Connection — skipping")
-        return
-
-    cursor = dbapi_connection.cursor()
-    try:
-        cursor.execute("PRAGMA journal_mode=WAL;")
-        journal = cursor.execute("PRAGMA journal_mode;").fetchone()
-        print(f"[sqlite] journal_mode after set: {journal}")
-
-        cursor.execute("PRAGMA busy_timeout=30000;")
-        timeout = cursor.execute("PRAGMA busy_timeout;").fetchone()
-        print(f"[sqlite] busy_timeout after set: {timeout}")
-    except Exception as e:
-        print(f"[sqlite] PRAGMA failed: {type(e).__name__}: {e}")
-    finally:
-        cursor.close()
-
-def create_app(config_class=Config):
-    """Application factory: configure Flask, register blueprints, initialize DB, and start scheduler."""
-    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-    app = Flask(
-        __name__,
-        template_folder=os.path.join(base_dir, "templates"),
-        static_folder=os.path.join(base_dir, "static"),
-    )
-    app.config.from_object(config_class)
-
+def create_app(config_class=Config) -> FastAPI:
+    """Application factory: configure FastAPI, SessionMiddleware, routers, DB, and scheduler."""
     logging.basicConfig(
-        level=logging.DEBUG,
+        level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
-    app.logger.setLevel(logging.DEBUG)
-    app.logger.info("Flask application initialized — logging is active.")
 
-    db.init_app(app)
-    migrate.init_app(app, db)
-    login_manager.init_app(app)
+    cfg_instance = config_class() if isinstance(config_class, type) else config_class
+    app_config_var.set(cfg_instance)
+
+    db_url = getattr(cfg_instance, "SQLALCHEMY_DATABASE_URI", Config.SQLALCHEMY_DATABASE_URI)
+    is_testing = bool(getattr(cfg_instance, "TESTING", False))
+    engine, session_factory = create_engine_and_session(db_url, testing=is_testing)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if not is_testing:
+            start_scheduler(app)
+        try:
+            yield
+        finally:
+            stop_scheduler()
+
+    app = FastAPI(title="NVLearn", lifespan=lifespan)
+    app.state.config = cfg_instance
+    app.state.engine = engine
+    app.state.session_factory = session_factory
+
+    if STATIC_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    # Innermost HTTP middleware: serialize session flashes onto JSON/fetch responses
+    @app.middleware("http")
+    async def flash_header_middleware(request: Request, call_next):
+        response = await call_next(request)
+        if (
+            "session" in request.scope
+            and request.session.get("_flashes")
+            and is_fetch_or_json_request(request, response)
+        ):
+            flashes = request.session.pop("_flashes", [])
+            if flashes:
+                response.headers["X-Flash-Messages"] = json.dumps(flashes)
+        return response
+
+    # Request DB + first-run /setup guard + Single-User Local auto-login middleware
+    @app.middleware("http")
+    async def request_context_and_auth_middleware(request: Request, call_next):
+        cfg_token = app_config_var.set(app.state.config)
+        path = request.url.path or "/"
+        if path.startswith("/static/"):
+            try:
+                return await call_next(request)
+            finally:
+                app_config_var.reset(cfg_token)
+
+        db = app.state.session_factory()
+        db_token = current_db_var.set(db)
+        user_token = current_user_var.set(None)
+        request.state.db = db
+        try:
+            sys_cfg = SystemConfig.get_config(db)
+            user_count = db.scalar(select(func.count(User.id))) or 0
+
+            # Case A: First-run setup required
+            if user_count == 0 and not sys_cfg.setup_completed:
+                if path not in {"/setup", "/setup/test-smtp"}:
+                    return RedirectResponse(url="/setup", status_code=302)
+
+            user = load_request_user(request, db)
+            request.state.user = user
+            if getattr(user, "is_authenticated", False):
+                current_user_var.set(user)
+
+            # Case B: Single-User Local Mode redirects /login and /register home
+            if not sys_cfg.allow_separate_accounts and path in {"/login", "/register"}:
+                return RedirectResponse(url="/", status_code=302)
+
+            return await call_next(request)
+        finally:
+            current_user_var.reset(user_token)
+            current_db_var.reset(db_token)
+            app_config_var.reset(cfg_token)
+            db.close()
+
+    # Outermost middleware: Starlette cookie-backed SessionMiddleware
+    secret_key = str(getattr(cfg_instance, "SECRET_KEY", None) or Config.SECRET_KEY)
+    app.add_middleware(
+        SessionMiddleware,
+        secret_key=secret_key,
+        session_cookie="nvlearn_session",
+        same_site="lax",
+    )
 
     from . import models  # noqa: F401
+    from .ai import router as ai_router
+    from .auth import router as auth_router
+    from .chat import router as chat_router
+    from .diagrams import router as diagrams_router
+    from .main import router as main_router
+    from .notes import router as notes_router
+    from .practice import router as practice_router
+    from .settings import router as settings_router
+    from .uploads import router as uploads_router
 
-    from .main import bp as main_bp
-    from .auth import bp as auth_bp
-    from .notes import bp as notes_bp
-    from .uploads import bp as uploads_bp
-    from .diagrams import bp as diagrams_bp
-    from .ai import bp as ai_bp
-    from .practice import bp as practice_bp
-    from .chat import bp as chat_bp
-    from .settings import settings_bp
+    app.include_router(main_router)
+    app.include_router(auth_router)
+    app.include_router(notes_router)
+    app.include_router(uploads_router)
+    app.include_router(diagrams_router)
+    app.include_router(ai_router)
+    app.include_router(chat_router)
+    app.include_router(practice_router)
+    app.include_router(settings_router)
 
-    app.register_blueprint(main_bp)
-    app.register_blueprint(auth_bp)
-    app.register_blueprint(notes_bp)
-    app.register_blueprint(uploads_bp)
-    app.register_blueprint(diagrams_bp)
-    app.register_blueprint(ai_bp)
-    app.register_blueprint(practice_bp)
-    app.register_blueprint(chat_bp)
-    app.register_blueprint(settings_bp)
+    @app.exception_handler(LoginRedirectRequired)
+    async def handle_login_redirect(request: Request, exc: LoginRedirectRequired):
+        target = f"/login?next={exc.next_url}" if exc.next_url else "/login"
+        return RedirectResponse(url=target, status_code=302)
 
-    @app.context_processor
-    def inject_system_config():
-        from .models import SystemConfig
+    @app.exception_handler(StarletteHTTPException)
+    async def handle_http_exception(request: Request, exc: StarletteHTTPException):
+        code = exc.status_code
+        if code == 400:
+            logger.warning("[http 400] %s %s", request.method, request.url.path)
+            msg = "Bad request. Please check your input and try again."
+            title = "Bad Request"
+        elif code == 401:
+            msg = "Authentication required. Please log in to continue."
+            title = "Authentication Required"
+        elif code == 403:
+            logger.warning("[http 403] %s %s", request.method, request.url.path)
+            msg = "You do not have permission to access this resource."
+            title = "Access Denied"
+        elif code == 404:
+            msg = "The requested resource was not found."
+            title = "Not Found"
+        else:
+            msg = "An unexpected server error occurred. Please try again."
+            title = "Server Error"
 
-        drawio_index = os.path.join(
-            app.static_folder or "", "vendor", "drawio", "index.html"
-        )
-        drawio_is_local = os.path.isfile(drawio_index)
-        drawio_base_url = (
-            url_for("static", filename="vendor/drawio/index.html")
-            if drawio_is_local
-            else "https://embed.diagrams.net/"
-        )
+        if is_api_request(request):
+            return JSONResponse({"error": True, "msg": msg, "message": msg}, status_code=code)
+
+        if code == 401:
+            return RedirectResponse(url="/login", status_code=302)
+
+        if code == 404:
+            try:
+                return render_template(request, "404.html", status_code=404)
+            except Exception:
+                return JSONResponse({"error": True, "msg": msg, "message": msg}, status_code=404)
 
         try:
-            sys_cfg = SystemConfig.get_config()
-        except Exception:
-            sys_cfg = None
-
-        raw_timeout = (
-            getattr(current_user, "ai_request_timeout", None)
-            if getattr(current_user, "is_authenticated", False)
-            else None
-        )
-        default_timeout = app.config.get("AI_REQUEST_TIMEOUT", 180)
-        try:
-            ai_request_timeout = max(
-                15, min(600, int(raw_timeout if raw_timeout is not None else default_timeout))
+            return render_template(
+                request,
+                "error.html",
+                status_code=code,
+                error_title=title,
+                error_message=msg,
             )
-        except (TypeError, ValueError):
-            ai_request_timeout = 180
+        except Exception:
+            return JSONResponse({"error": True, "msg": msg, "message": msg}, status_code=code)
 
-        return {
-            "system_config": sys_cfg,
-            "drawio_base_url": drawio_base_url,
-            "drawio_is_local": drawio_is_local,
-            "ai_request_timeout": ai_request_timeout,
-        }
-
-    @app.before_request
-    def enforce_auth_and_setup():
-        from .models import SystemConfig, User
-
-        if request.endpoint == "static" or request.path.startswith("/static/"):
-            return None
-
-        config = SystemConfig.get_config()
-        user_count = db.session.scalar(db.select(db.func.count(User.id))) or 0
-
-        # Case A: First-run setup required
-        if user_count == 0 and not config.setup_completed:
-            if request.endpoint not in {"auth.setup", "auth.test_smtp"}:
-                return redirect(url_for("auth.setup"))
-            return None
-
-        # Case B: Single-User Local Mode
-        if not config.allow_separate_accounts:
-            if not current_user.is_authenticated:
-                local_user = db.session.scalars(
-                    db.select(User).order_by(User.id.asc())
-                ).first()
-                if local_user:
-                    login_user(local_user, remember=True)
-            if request.endpoint in {"auth.login", "auth.register"}:
-                return redirect(url_for("main.home"))
-        return None
-
-    from .jobs import start_scheduler
-    start_scheduler(app)
-
-    def _wants_json_error() -> bool:
-        if request.path.startswith("/api/") or request.is_json:
-            return True
-        best = request.accept_mimetypes.best_match(["application/json", "text/html"])
-        return (
-            best == "application/json"
-            and request.accept_mimetypes[best] > request.accept_mimetypes["text/html"]
+    @app.exception_handler(Exception)
+    async def handle_internal_error(request: Request, exc: Exception):
+        logger.exception(
+            "[http 500] Unhandled error on %s %s", request.method, request.url.path
         )
-
-    @app.errorhandler(400)
-    def handle_bad_request(err):
-        app.logger.warning("[http 400] %s %s", request.method, request.path)
-        msg = "Bad request. Please check your input and try again."
-        if _wants_json_error():
-            return jsonify({"error": True, "msg": msg, "message": msg}), 400
-        try:
-            return render_template("error.html", error_title="Bad Request", error_message=msg), 400
-        except Exception:
-            return msg, 400
-
-    @app.errorhandler(403)
-    def handle_forbidden(err):
-        app.logger.warning("[http 403] %s %s", request.method, request.path)
-        msg = "You do not have permission to access this resource."
-        if _wants_json_error():
-            return jsonify({"error": True, "msg": msg, "message": msg}), 403
-        try:
-            return render_template("error.html", error_title="Access Denied", error_message=msg), 403
-        except Exception:
-            return msg, 403
-
-    @app.errorhandler(404)
-    def handle_not_found(err):
-        msg = "The requested resource was not found."
-        if _wants_json_error():
-            return jsonify({"error": True, "msg": msg, "message": msg}), 404
-        try:
-            return render_template("404.html"), 404
-        except Exception:
-            return msg, 404
-
-    @app.errorhandler(500)
-    def handle_internal_error(err):
-        app.logger.exception("[http 500] Unhandled error on %s %s: %s", request.method, request.path, err)
         msg = "An unexpected server error occurred. Please try again."
-        if _wants_json_error():
-            return jsonify({"error": True, "msg": msg, "message": msg}), 500
+        if is_api_request(request):
+            return JSONResponse({"error": True, "msg": msg, "message": msg}, status_code=500)
         try:
-            return render_template("error.html", error_title="Server Error", error_message=msg), 500
+            return render_template(
+                request,
+                "error.html",
+                status_code=500,
+                error_title="Server Error",
+                error_message=msg,
+            )
         except Exception:
-            return msg, 500
+            return JSONResponse({"error": True, "msg": msg, "message": msg}, status_code=500)
 
+    logger.info("FastAPI application initialized.")
     return app
 
 
-@login_manager.user_loader
-def load_user(user_id):
-    """Reload a User instance from the session user ID for Flask-Login."""
-    from .extensions import db
-    from .models import User
-
-    try:
-        return db.session.get(User, int(user_id))
-    except Exception as e:
-        logging.getLogger(__name__).error("Failed to load user_id=%s: %s", user_id, e)
-        return None
+__all__ = ["Base", "SessionLocal", "create_app"]

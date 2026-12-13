@@ -1,5 +1,5 @@
-from flask import Blueprint
+"""Notes CRUD, bin management, search, and Mermaid conversion router package."""
 
-bp = Blueprint("notes", __name__)
+from .routes import router
 
-from . import routes  # noqa: E402, F401
+__all__ = ["router"]

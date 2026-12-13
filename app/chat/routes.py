@@ -1,106 +1,139 @@
-from flask import current_app, jsonify, request
-from flask_login import current_user, login_required
+"""Persistent chat session listing, retrieval, renaming, and deletion routes."""
+
+import logging
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
-from . import bp
-from ..extensions import db
-from ..models import ChatMessage, ChatSession
+from ..core.auth import require_user
+from ..core.database import get_db
+from ..models import ChatSession, User
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
 
 
-@bp.route("/api/chat/sessions", methods=["GET"])
-@login_required
-def list_sessions():
+@router.get("/api/chat/sessions", name="list_sessions")
+def list_sessions(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
+):
     """List all sessions for the current user."""
     try:
-        sessions = db.session.scalars(
-            db.select(ChatSession)
+        sessions = db.scalars(
+            select(ChatSession)
             .where(ChatSession.user_id == current_user.id)
             .order_by(ChatSession.updated_at.desc())
         ).all()
     except SQLAlchemyError as e:
-        current_app.logger.error("[list_sessions] DB error: %s", e)
-        return jsonify({"error": "Could not load sessions."}), 500
+        logger.error("[list_sessions] DB error: %s", e)
+        return JSONResponse({"error": "Could not load sessions."}, status_code=500)
 
-    return jsonify([
-        {
-            "id": s.id,
-            "title": s.title,
-            "message_count": len(s.messages),
-            "updated_at": s.updated_at.isoformat(),
-        }
-        for s in sessions
-    ])
-
-
-@bp.route("/api/chat/sessions/<int:session_id>", methods=["GET"])
-@login_required
-def get_session(session_id):
-    """Get a specific session and its messages."""
-    session = db.session.get(ChatSession, session_id)
-    if not session or session.user_id != current_user.id:
-        return jsonify({"error": "Session not found"}), 404
-
-    return jsonify({
-        "id": session.id,
-        "title": session.title,
-        "messages": [
+    return JSONResponse(
+        [
             {
-                "role": m.role,
-                "content": m.content,
-                "created_at": m.created_at.isoformat(),
+                "id": s.id,
+                "title": s.title,
+                "message_count": len(s.messages),
+                "updated_at": s.updated_at.isoformat(),
             }
-            for m in session.messages
-        ],
-    })
+            for s in sessions
+        ]
+    )
 
 
-@bp.route("/api/chat/sessions/<int:session_id>", methods=["DELETE"])
-@login_required
-def delete_session(session_id):
+@router.get("/api/chat/sessions/{session_id}", name="get_session")
+def get_session(
+    session_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
+):
+    """Get a specific session and its messages."""
+    chat_session = db.get(ChatSession, session_id)
+    if not chat_session or chat_session.user_id != current_user.id:
+        return JSONResponse({"error": "Session not found"}, status_code=404)
+
+    return JSONResponse(
+        {
+            "id": chat_session.id,
+            "title": chat_session.title,
+            "messages": [
+                {
+                    "role": m.role,
+                    "content": m.content,
+                    "created_at": m.created_at.isoformat(),
+                }
+                for m in chat_session.messages
+            ],
+        }
+    )
+
+
+@router.delete("/api/chat/sessions/{session_id}", name="delete_session")
+def delete_session(
+    session_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
+):
     """Delete a specific session."""
-    session = db.session.get(ChatSession, session_id)
-    if not session or session.user_id != current_user.id:
-        return jsonify({"error": "Session not found"}), 404
+    chat_session = db.get(ChatSession, session_id)
+    if not chat_session or chat_session.user_id != current_user.id:
+        return JSONResponse({"error": "Session not found"}, status_code=404)
 
     try:
-        db.session.delete(session)   # cascade deletes ChatMessage rows
-        db.session.commit()
+        db.delete(chat_session)
+        db.commit()
     except SQLAlchemyError as e:
-        db.session.rollback()
-        current_app.logger.error("[delete_session] DB error: %s", e)
-        return jsonify({"error": "Could not delete session."}), 500
+        db.rollback()
+        logger.error("[delete_session] DB error: %s", e)
+        return JSONResponse({"error": "Could not delete session."}, status_code=500)
 
-    return jsonify({"status": "deleted"})
+    return JSONResponse({"status": "deleted"})
 
 
-@bp.route("/api/chat/sessions/<int:session_id>/rename", methods=["POST"])
-@login_required
-def rename_session(session_id):
+@router.post("/api/chat/sessions/{session_id}/rename", name="rename_session")
+async def rename_session(
+    session_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
+):
     """Rename a specific chat session."""
-    session = db.session.get(ChatSession, session_id)
-    if not session or session.user_id != current_user.id:
-        return jsonify({"error": "Session not found"}), 404
+    chat_session = db.get(ChatSession, session_id)
+    if not chat_session or chat_session.user_id != current_user.id:
+        return JSONResponse({"error": "Session not found"}, status_code=404)
 
-    data = request.get_json(silent=True) or {}
+    try:
+        data = await request.json()
+        if not isinstance(data, dict):
+            data = {}
+    except Exception:
+        data = {}
+
     title = (data.get("title") or "").strip()
     if not title:
-        return jsonify({"error": "Title cannot be empty."}), 400
+        return JSONResponse({"error": "Title cannot be empty."}, status_code=400)
     if len(title) > 200:
-        return jsonify({"error": "Title must be 200 characters or fewer."}), 400
+        return JSONResponse(
+            {"error": "Title must be 200 characters or fewer."}, status_code=400
+        )
 
     try:
-        db.session.execute(
-        db.update(ChatSession)
-        .where(ChatSession.id == session_id)
-        .values(
-            title=title,
-            updated_at=session.updated_at,   # pin it to current value
+        db.execute(
+            update(ChatSession)
+            .where(ChatSession.id == session_id)
+            .values(
+                title=title,
+                updated_at=chat_session.updated_at,
             )
         )
-        db.session.commit()
+        db.commit()
     except SQLAlchemyError as e:
-        db.session.rollback()
-        current_app.logger.error("[rename_session] DB error: %s", e)
-        return jsonify({"error": "Could not rename session."}), 500
+        db.rollback()
+        logger.error("[rename_session] DB error: %s", e)
+        return JSONResponse({"error": "Could not rename session."}, status_code=500)
 
-    return jsonify({"status": "renamed", "title": title})
+    return JSONResponse({"status": "renamed", "title": title})

@@ -1,5 +1,5 @@
-from flask import Blueprint
+"""User settings router package."""
 
-settings_bp = Blueprint("settings", __name__, url_prefix="/settings")
+from .routes import router
 
-from . import routes  # noqa: E402, F401
+__all__ = ["router"]

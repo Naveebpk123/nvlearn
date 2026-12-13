@@ -1,5 +1,5 @@
-from flask import Blueprint
+"""Chat session history API router package."""
 
-bp = Blueprint("chat", __name__)
+from .routes import router
 
-from . import routes  # noqa: E402, F401
+__all__ = ["router"]

@@ -1,28 +1,49 @@
+"""Flashcards, quizzes, attempt tracking, and Practice Hub analytics routes."""
+
 import json
+import logging
 
-from flask import (
-    abort, current_app, jsonify, render_template, request,
-)
-from flask_login import current_user, login_required
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
-from . import bp
 from ..config import Config
-from ..extensions import db
-from ..models import Flashcard, Quiz, QuizAttempt
+from ..core.auth import require_user
+from ..core.database import get_db
+from ..core.templates import render_template
+from ..models import Flashcard, Quiz, QuizAttempt, User
 
-@bp.route("/flashcards/<int:flashcard_id>")
-@login_required
-def view_flashcards(flashcard_id):
-    """Render the flashcard study view for an owned set, or abort 404."""
-    flashcard_obj = db.session.get(Flashcard, flashcard_id)
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+
+async def _json_body(request: Request) -> dict:
+    try:
+        data = await request.json()
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+@router.get("/flashcards/{flashcard_id}", response_class=HTMLResponse, name="view_flashcards")
+def view_flashcards(
+    flashcard_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
+):
+    """Render the flashcard study view for an owned set, or 404."""
+    flashcard_obj = db.get(Flashcard, flashcard_id)
     if not flashcard_obj or flashcard_obj.user_id != current_user.id:
-        current_app.logger.warning(
+        logger.warning(
             "[view_flashcards] Flashcard not found or unauthorized — flashcard_id=%s, user_id=%s",
             flashcard_id,
             current_user.id,
         )
-        abort(404)
+        raise HTTPException(status_code=404, detail="Flashcards not found")
     return render_template(
+        request,
         "view-flashcards.html",
         flashcards=flashcard_obj.card_data[1:],
         cards_id=flashcard_obj.id,
@@ -30,52 +51,61 @@ def view_flashcards(flashcard_id):
     )
 
 
-@bp.route("/save-flashcards/<int:flashcard_id>", methods=["POST"])
-@login_required
-def save_flashcard(flashcard_id):
-    """Mark an owned flashcard set as saved and update its incorrect_ratio; return JSON status."""
-    flashcard_obj = db.session.get(Flashcard, flashcard_id)
+@router.post("/save-flashcards/{flashcard_id}", name="save_flashcard")
+async def save_flashcard(
+    flashcard_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
+):
+    """Mark an owned flashcard set as saved and update its incorrect_ratio."""
+    flashcard_obj = db.get(Flashcard, flashcard_id)
     if flashcard_obj and flashcard_obj.user_id == current_user.id:
-        if flashcard_obj.is_saved:
-            incorrect_attempts = request.json.get("incorrect_attempts", 0)
-            flashcard_count = len(flashcard_obj.card_data) - 1 # Subtract one due to the first element being the topic
-            flashcard_obj.incorrect_ratio = (incorrect_attempts / flashcard_count) if flashcard_count > 0 else 0.0
-            db.session.commit()
-            return jsonify({"status": "updated"})
-        incorrect_attempts = request.json.get("incorrect_attempts", 0)
+        payload = await _json_body(request)
+        incorrect_attempts = payload.get("incorrect_attempts", 0)
+        flashcard_count = len(flashcard_obj.card_data) - 1
+        was_saved = flashcard_obj.is_saved
         flashcard_obj.is_saved = True
-        flashcard_count = len(flashcard_obj.card_data) - 1 # Subtract one due to the first element being the topic
-        flashcard_obj.incorrect_ratio = (incorrect_attempts / flashcard_count) if flashcard_count > 0 else 0.0
-        db.session.commit()
-        return jsonify({"status": "saved"})
-    return jsonify({"status": "failed"})
+        flashcard_obj.incorrect_ratio = (
+            (incorrect_attempts / flashcard_count) if flashcard_count > 0 else 0.0
+        )
+        db.commit()
+        return JSONResponse({"status": "updated" if was_saved else "saved"})
+    return JSONResponse({"status": "failed"})
 
 
-@bp.route("/delete-flashcards/<int:flashcard_id>", methods=["POST"])
-@login_required
-def delete_flashcard(flashcard_id):
+@router.post("/delete-flashcards/{flashcard_id}", name="delete_flashcard")
+def delete_flashcard(
+    flashcard_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
+):
     """Delete an owned flashcard set and return a [message, level] JSON list."""
-    flashcard_obj = db.session.get(Flashcard, flashcard_id)
+    flashcard_obj = db.get(Flashcard, flashcard_id)
     if flashcard_obj and flashcard_obj.user_id == current_user.id:
-        db.session.delete(flashcard_obj)
-        db.session.commit()
-        return jsonify(["Set deleted", "success"])
-    return jsonify(["Failed to delete", "error"])
+        db.delete(flashcard_obj)
+        db.commit()
+        return JSONResponse(["Set deleted", "success"])
+    return JSONResponse(["Failed to delete", "error"])
 
 
-@bp.route("/quiz/<int:quiz_id>")
-@login_required
-def take_quiz(quiz_id):
+@router.get("/quiz/{quiz_id}", response_class=HTMLResponse, name="take_quiz")
+def take_quiz(
+    quiz_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
+):
     """Render the quiz-taking page for an owned quiz, or render with error=True if unauthorized."""
-    quiz_obj = db.session.get(Quiz, quiz_id)
+    quiz_obj = db.get(Quiz, quiz_id)
     if not quiz_obj or quiz_obj.user_id != current_user.id:
-        current_app.logger.warning(
+        logger.warning(
             "[take_quiz] Quiz not found or unauthorized — quiz_id=%s, user_id=%s",
             quiz_id,
             current_user.id,
         )
         return render_template(
-            "take-quiz.html", quiz_id=quiz_id, quiz_data_json="[]", error=True
+            request, "take-quiz.html", quiz_id=quiz_id, quiz_data_json="[]", error=True
         )
 
     raw_data = quiz_obj.quiz_data
@@ -91,6 +121,7 @@ def take_quiz(quiz_id):
         raw_data = raw_data["quiz"]
 
     return render_template(
+        request,
         "take-quiz.html",
         quiz_id=quiz_id,
         quiz_data_json=json.dumps(raw_data),
@@ -98,36 +129,44 @@ def take_quiz(quiz_id):
     )
 
 
-@bp.route("/get-quiz-data/<int:quiz_id>", methods=["POST"])
-@login_required
-def get_quiz_data(quiz_id):
+@router.post("/get-quiz-data/{quiz_id}", name="get_quiz_data")
+def get_quiz_data(
+    quiz_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
+):
     """Return the raw JSON questions payload for an owned quiz, or 404."""
-    quiz_obj = db.session.get(Quiz, quiz_id)
+    quiz_obj = db.get(Quiz, quiz_id)
     if not quiz_obj or quiz_obj.user_id != current_user.id:
-        current_app.logger.warning(
+        logger.warning(
             "[get_quiz_data] Quiz not found or unauthorized — quiz_id=%s, user_id=%s",
             quiz_id,
             current_user.id,
         )
-        return jsonify({"error": "Quiz not found"}), 404
-    return jsonify(quiz_obj.quiz_data)
+        return JSONResponse({"error": "Quiz not found"}, status_code=404)
+    return JSONResponse(quiz_obj.quiz_data)
 
 
-@bp.route("/save-quiz/<int:quiz_id>", methods=["POST"])
-@login_required
-def save_quiz(quiz_id):
-    """Mark an owned quiz as saved and record a QuizAttempt row; return JSON status."""
-    quiz_obj = db.session.get(Quiz, quiz_id)
+@router.post("/save-quiz/{quiz_id}", name="save_quiz")
+async def save_quiz(
+    quiz_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
+):
+    """Mark an owned quiz as saved and record a QuizAttempt row."""
+    quiz_obj = db.get(Quiz, quiz_id)
     if not quiz_obj or quiz_obj.user_id != current_user.id:
-        current_app.logger.warning(
-            "[get_quiz_data] Quiz not found or unauthorized — quiz_id=%s, user_id=%s",
+        logger.warning(
+            "[save_quiz] Quiz not found or unauthorized — quiz_id=%s, user_id=%s",
             quiz_id,
             current_user.id,
         )
-        return jsonify({"error": "failed"})
-    total_questions = request.json.get("total_questions", 0)
-    correct_answers = request.json.get("correct_answers", 0)
-    incorrect_answers = request.json.get("incorrect_answers", 0)
+        return JSONResponse({"error": "failed"})
+    payload = await _json_body(request)
+    total_questions = payload.get("total_questions", 0)
+    correct_answers = payload.get("correct_answers", 0)
+    incorrect_answers = payload.get("incorrect_answers", 0)
     quiz_obj.is_saved = True
     attempt = QuizAttempt(
         user_id=current_user.id,
@@ -136,80 +175,114 @@ def save_quiz(quiz_id):
         unanswered=total_questions - (correct_answers + incorrect_answers),
     )
     quiz_obj.attempts.append(attempt)
-    db.session.commit()
-    return jsonify({"status": "saved"})
+    db.commit()
+    return JSONResponse({"status": "saved"})
 
 
-@bp.route("/rename-quiz/<int:quiz_id>", methods=["POST"])
-@login_required
-def rename_quiz(quiz_id):
+@router.post("/rename-quiz/{quiz_id}", name="rename_quiz")
+async def rename_quiz(
+    quiz_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
+):
     """Rename an owned quiz and return the updated title."""
-    quiz_obj = db.session.get(Quiz, quiz_id)
+    quiz_obj = db.get(Quiz, quiz_id)
     if not quiz_obj or quiz_obj.user_id != current_user.id:
-        return jsonify({"error": "Quiz not found"}), 404
-    data = request.get_json(silent=True) or {}
+        return JSONResponse({"error": "Quiz not found"}, status_code=404)
+    data = await _json_body(request)
     new_title = (data.get("title") or "").strip()
     if not new_title:
-        return jsonify({"error": "Title cannot be empty"}), 400
+        return JSONResponse({"error": "Title cannot be empty"}, status_code=400)
     quiz_obj.title = new_title[:200]
-    db.session.commit()
-    return jsonify({"title": quiz_obj.title})
+    db.commit()
+    return JSONResponse({"title": quiz_obj.title})
 
 
-@bp.route("/delete-quiz/<int:quiz_id>", methods=["POST"])
-@login_required
-def delete_quiz(quiz_id):
-    """Delete an owned quiz (cascading to attempts) and return a [message, level] JSON list."""
-    quiz_obj = db.session.get(Quiz, quiz_id)
+@router.post("/delete-quiz/{quiz_id}", name="delete_quiz")
+def delete_quiz(
+    quiz_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
+):
+    """Delete an owned quiz (cascading to attempts)."""
+    quiz_obj = db.get(Quiz, quiz_id)
     if quiz_obj and quiz_obj.user_id == current_user.id:
-        db.session.delete(quiz_obj)
-        db.session.commit()
-        return jsonify(["Quiz deleted", "success"])
-    return jsonify(["Failed to delete", "error"])
+        db.delete(quiz_obj)
+        db.commit()
+        return JSONResponse(["Quiz deleted", "success"])
+    return JSONResponse(["Failed to delete", "error"])
 
-@bp.route('/quiz-attempts/<int:quiz_id>')
-@login_required
-def quiz_attempts(quiz_id):
-    """Return attempt history (most recent first) and average scores for an owned quiz, or 404."""
-    quiz_obj = db.session.get(Quiz, quiz_id)
+
+@router.get("/quiz-attempts/{quiz_id}", name="quiz_attempts")
+def quiz_attempts(
+    quiz_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
+):
+    """Return attempt history (most recent first) and average scores for an owned quiz."""
+    quiz_obj = db.get(Quiz, quiz_id)
     if not quiz_obj or quiz_obj.user_id != current_user.id:
-        current_app.logger.warning(
+        logger.warning(
             "[quiz_attempts] Quiz not found or unauthorized — quiz_id=%s, user_id=%s",
             quiz_id,
             current_user.id,
         )
-        return jsonify({"error": "Quiz not found"}), 404
-    attempts_data = [
-        {
-            "correct_answers": attempt.correct_answers,
-            "incorrect_answers": attempt.incorrect_answers,
-            "unanswered": attempt.unanswered,
-            "total_questions": attempt.correct_answers + attempt.incorrect_answers + attempt.unanswered,
-            "percentage_score": round((attempt.correct_answers * 100.0 / (attempt.correct_answers + attempt.incorrect_answers + attempt.unanswered)), 2) if (attempt.correct_answers + attempt.incorrect_answers + attempt.unanswered) > 0 else 0.0
-        }
-        for attempt in quiz_obj.attempts
-    ]
+        return JSONResponse({"error": "Quiz not found"}, status_code=404)
+    attempts_data = []
+    for attempt in quiz_obj.attempts:
+        total = attempt.correct_answers + attempt.incorrect_answers + attempt.unanswered
+        pct = round((attempt.correct_answers * 100.0 / total), 2) if total > 0 else 0.0
+        attempts_data.append(
+            {
+                "correct_answers": attempt.correct_answers,
+                "incorrect_answers": attempt.incorrect_answers,
+                "unanswered": attempt.unanswered,
+                "total_questions": total,
+                "percentage_score": pct,
+            }
+        )
     averages = {
-        "average_correct": sum(a["correct_answers"] for a in attempts_data) / len(attempts_data) if attempts_data else 0,
-        "average_incorrect": sum(a["incorrect_answers"] for a in attempts_data) / len(attempts_data) if attempts_data else 0,
-        "average_unanswered": sum(a["unanswered"] for a in attempts_data) / len(attempts_data) if attempts_data else 0,
-        "average_percentage": sum(a["percentage_score"] for a in attempts_data) / len(attempts_data) if attempts_data else 0
+        "average_correct": (
+            sum(a["correct_answers"] for a in attempts_data) / len(attempts_data)
+            if attempts_data
+            else 0
+        ),
+        "average_incorrect": (
+            sum(a["incorrect_answers"] for a in attempts_data) / len(attempts_data)
+            if attempts_data
+            else 0
+        ),
+        "average_unanswered": (
+            sum(a["unanswered"] for a in attempts_data) / len(attempts_data)
+            if attempts_data
+            else 0
+        ),
+        "average_percentage": (
+            sum(a["percentage_score"] for a in attempts_data) / len(attempts_data)
+            if attempts_data
+            else 0
+        ),
     }
-    return jsonify({"attempts": attempts_data[::-1], "averages": averages})  # Return attempts in reverse order (most recent first)
+    return JSONResponse({"attempts": attempts_data[::-1], "averages": averages})
 
-@bp.route("/practice-hub")
-@login_required
-def practice_hub():
+
+@router.get("/practice-hub", response_class=HTMLResponse, name="practice_hub")
+def practice_hub(
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
+):
     """Render the Practice Hub with saved flashcards, quizzes, and aggregated performance charts."""
-    all_flashcards = db.session.scalars(
-        db.select(Flashcard)
+    all_flashcards = db.scalars(
+        select(Flashcard)
         .where(Flashcard.user_id == current_user.id)
-        .where(Flashcard.is_saved == True)
+        .where(Flashcard.is_saved == True)  # noqa: E712
     ).all()
-    all_quizzes = db.session.scalars(
-        db.select(Quiz)
+    all_quizzes = db.scalars(
+        select(Quiz)
         .where(Quiz.user_id == current_user.id)
-        .where(Quiz.is_saved == True)
+        .where(Quiz.is_saved == True)  # noqa: E712
     ).all()
 
     all_attempts = []
@@ -224,126 +297,208 @@ def practice_hub():
             all_attempts.extend(quiz.attempts)
             all_tags.extend(quiz.tags)
 
-        # Overall Percentages
         all_correct_percentages = [
             (a.correct_answers * 100.0 / (a.correct_answers + a.incorrect_answers + a.unanswered))
-            for a in all_attempts if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
+            for a in all_attempts
+            if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
         ]
         all_incorrect_percentages = [
             (a.incorrect_answers * 100.0 / (a.correct_answers + a.incorrect_answers + a.unanswered))
-            for a in all_attempts if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
+            for a in all_attempts
+            if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
         ]
         all_unanswered_percentages = [
             (a.unanswered * 100.0 / (a.correct_answers + a.incorrect_answers + a.unanswered))
-            for a in all_attempts if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
+            for a in all_attempts
+            if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
         ]
 
-        average_correct_answers_percentage = round(sum(all_correct_percentages) / len(all_correct_percentages), 2) if all_correct_percentages else 0.0
-        average_incorrect_answers_percentage = round(sum(all_incorrect_percentages) / len(all_incorrect_percentages), 2) if all_incorrect_percentages else 0.0
-        average_unanswered_percentage = round(sum(all_unanswered_percentages) / len(all_unanswered_percentages), 2) if all_unanswered_percentages else 0.0
+        average_correct = (
+            round(sum(all_correct_percentages) / len(all_correct_percentages), 2)
+            if all_correct_percentages
+            else 0.0
+        )
+        average_incorrect = (
+            round(sum(all_incorrect_percentages) / len(all_incorrect_percentages), 2)
+            if all_incorrect_percentages
+            else 0.0
+        )
+        average_unanswered = (
+            round(sum(all_unanswered_percentages) / len(all_unanswered_percentages), 2)
+            if all_unanswered_percentages
+            else 0.0
+        )
 
-        # Overall Most Recent 5 Attempts
         recent_attempts = sorted(all_attempts, key=lambda a: a.attempted_at, reverse=True)[:5]
-        
         recent_correct = [
             (a.correct_answers * 100.0 / (a.correct_answers + a.incorrect_answers + a.unanswered))
-            for a in recent_attempts if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
+            for a in recent_attempts
+            if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
         ]
         recent_incorrect = [
             (a.incorrect_answers * 100.0 / (a.correct_answers + a.incorrect_answers + a.unanswered))
-            for a in recent_attempts if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
+            for a in recent_attempts
+            if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
         ]
         recent_unanswered = [
             (a.unanswered * 100.0 / (a.correct_answers + a.incorrect_answers + a.unanswered))
-            for a in recent_attempts if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
+            for a in recent_attempts
+            if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
         ]
-
-        recent_attempts_data = {
-            'recent_attempts_average_correct': round(sum(recent_correct) / len(recent_correct), 2) if recent_correct else 0.0,
-            'recent_attempts_average_incorrect': round(sum(recent_incorrect) / len(recent_incorrect), 2) if recent_incorrect else 0.0,
-            'recent_attempts_average_unanswered': round(sum(recent_unanswered) / len(recent_unanswered), 2) if recent_unanswered else 0.0
-        }
 
         overall_stats = {
             "total_quizzes": len(all_quizzes),
-            "average_correct_answers_percentage": average_correct_answers_percentage,
-            "average_incorrect_answers_percentage": average_incorrect_answers_percentage,
-            "average_unanswered_percentage": average_unanswered_percentage,
-            "recent_attempts_data": recent_attempts_data
+            "average_correct_answers_percentage": average_correct,
+            "average_incorrect_answers_percentage": average_incorrect,
+            "average_unanswered_percentage": average_unanswered,
+            "recent_attempts_data": {
+                "recent_attempts_average_correct": (
+                    round(sum(recent_correct) / len(recent_correct), 2)
+                    if recent_correct
+                    else 0.0
+                ),
+                "recent_attempts_average_incorrect": (
+                    round(sum(recent_incorrect) / len(recent_incorrect), 2)
+                    if recent_incorrect
+                    else 0.0
+                ),
+                "recent_attempts_average_unanswered": (
+                    round(sum(recent_unanswered) / len(recent_unanswered), 2)
+                    if recent_unanswered
+                    else 0.0
+                ),
+            },
         }
 
-        # Process Tag Metrics
-        tag_counts = {}
+        tag_counts: dict[str, int] = {}
         for tag in all_tags:
             clean_tag = tag.strip()
             tag_counts[clean_tag] = tag_counts.get(clean_tag, 0) + 1
 
         capitalised_default_tags = [tag.title() for tag in Config.DEFAULT_TAGS]
-        main_tags = list(set([tag.title() for tag, count in tag_counts.items() if count > 2 or tag.title() in capitalised_default_tags]))
+        main_tags = list(
+            {
+                tag.title()
+                for tag, count in tag_counts.items()
+                if count > 2 or tag.title() in capitalised_default_tags
+            }
+        )
 
         if main_tags:
             for tag in main_tags:
-                related_quizzes = [quiz for quiz in all_quizzes if tag.lower() in [t.lower() for t in quiz.tags]]
+                related_quizzes = [
+                    quiz
+                    for quiz in all_quizzes
+                    if tag.lower() in [t.lower() for t in quiz.tags]
+                ]
                 tag_attempts = []
                 for quiz in related_quizzes:
                     tag_attempts.extend(quiz.attempts)
 
-                # Tag Overall Averages
                 tag_correct = [
                     (a.correct_answers * 100.0 / (a.correct_answers + a.incorrect_answers + a.unanswered))
-                    for a in tag_attempts if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
+                    for a in tag_attempts
+                    if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
                 ]
                 tag_incorrect = [
                     (a.incorrect_answers * 100.0 / (a.correct_answers + a.incorrect_answers + a.unanswered))
-                    for a in tag_attempts if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
+                    for a in tag_attempts
+                    if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
                 ]
                 tag_unanswered = [
                     (a.unanswered * 100.0 / (a.correct_answers + a.incorrect_answers + a.unanswered))
-                    for a in tag_attempts if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
+                    for a in tag_attempts
+                    if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
                 ]
 
-                # Tag Recent 5 Attempts 
-                recent_tag_attempts = sorted(tag_attempts, key=lambda a: a.attempted_at, reverse=True)[:5]
-                
+                recent_tag_attempts = sorted(
+                    tag_attempts, key=lambda a: a.attempted_at, reverse=True
+                )[:5]
                 tag_recent_correct = [
                     (a.correct_answers * 100.0 / (a.correct_answers + a.incorrect_answers + a.unanswered))
-                    for a in recent_tag_attempts if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
+                    for a in recent_tag_attempts
+                    if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
                 ]
                 tag_recent_incorrect = [
                     (a.incorrect_answers * 100.0 / (a.correct_answers + a.incorrect_answers + a.unanswered))
-                    for a in recent_tag_attempts if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
+                    for a in recent_tag_attempts
+                    if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
                 ]
                 tag_recent_unanswered = [
                     (a.unanswered * 100.0 / (a.correct_answers + a.incorrect_answers + a.unanswered))
-                    for a in recent_tag_attempts if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
+                    for a in recent_tag_attempts
+                    if (a.correct_answers + a.incorrect_answers + a.unanswered) > 0
                 ]
 
                 quiz_stats_by_tag[tag] = {
                     "total_quizzes": len(related_quizzes),
-                    "average_correct_answers_percentage": round(sum(tag_correct) / len(tag_correct), 2) if tag_correct else 0.0,
-                    "average_incorrect_answers_percentage": round(sum(tag_incorrect) / len(tag_incorrect), 2) if tag_incorrect else 0.0,
-                    "average_unanswered_percentage": round(sum(tag_unanswered) / len(tag_unanswered), 2) if tag_unanswered else 0.0,
+                    "average_correct_answers_percentage": (
+                        round(sum(tag_correct) / len(tag_correct), 2)
+                        if tag_correct
+                        else 0.0
+                    ),
+                    "average_incorrect_answers_percentage": (
+                        round(sum(tag_incorrect) / len(tag_incorrect), 2)
+                        if tag_incorrect
+                        else 0.0
+                    ),
+                    "average_unanswered_percentage": (
+                        round(sum(tag_unanswered) / len(tag_unanswered), 2)
+                        if tag_unanswered
+                        else 0.0
+                    ),
                     "recent_attempts_data": {
-                        "recent_attempts_average_correct": round(sum(tag_recent_correct) / len(tag_recent_correct), 2) if tag_recent_correct else 0.0,
-                        "recent_attempts_average_incorrect": round(sum(tag_recent_incorrect) / len(tag_recent_incorrect), 2) if tag_recent_incorrect else 0.0,
-                        "recent_attempts_average_unanswered": round(sum(tag_recent_unanswered) / len(tag_recent_unanswered), 2) if tag_recent_unanswered else 0.0,
-                    }
+                        "recent_attempts_average_correct": (
+                            round(sum(tag_recent_correct) / len(tag_recent_correct), 2)
+                            if tag_recent_correct
+                            else 0.0
+                        ),
+                        "recent_attempts_average_incorrect": (
+                            round(sum(tag_recent_incorrect) / len(tag_recent_incorrect), 2)
+                            if tag_recent_incorrect
+                            else 0.0
+                        ),
+                        "recent_attempts_average_unanswered": (
+                            round(sum(tag_recent_unanswered) / len(tag_recent_unanswered), 2)
+                            if tag_recent_unanswered
+                            else 0.0
+                        ),
+                    },
                 }
 
             graph_data = {
                 "tags": list(quiz_stats_by_tag.keys()),
-                "average_correct_answers_percentages": [stats["average_correct_answers_percentage"] for stats in quiz_stats_by_tag.values()],
-                "average_incorrect_answers_percentages": [stats["average_incorrect_answers_percentage"] for stats in quiz_stats_by_tag.values()],
-                "average_unanswered_percentages": [stats["average_unanswered_percentage"] for stats in quiz_stats_by_tag.values()]
+                "average_correct_answers_percentages": [
+                    stats["average_correct_answers_percentage"]
+                    for stats in quiz_stats_by_tag.values()
+                ],
+                "average_incorrect_answers_percentages": [
+                    stats["average_incorrect_answers_percentage"]
+                    for stats in quiz_stats_by_tag.values()
+                ],
+                "average_unanswered_percentages": [
+                    stats["average_unanswered_percentage"]
+                    for stats in quiz_stats_by_tag.values()
+                ],
             }
             recent_attempts_graph_data = {
                 "tags": list(quiz_stats_by_tag.keys()),
-                "recent_attempts_average_correct": [stats["recent_attempts_data"]["recent_attempts_average_correct"] for stats in quiz_stats_by_tag.values()],
-                "recent_attempts_average_incorrect": [stats["recent_attempts_data"]["recent_attempts_average_incorrect"] for stats in quiz_stats_by_tag.values()],
-                "recent_attempts_average_unanswered": [stats["recent_attempts_data"]["recent_attempts_average_unanswered"] for stats in quiz_stats_by_tag.values()]
+                "recent_attempts_average_correct": [
+                    stats["recent_attempts_data"]["recent_attempts_average_correct"]
+                    for stats in quiz_stats_by_tag.values()
+                ],
+                "recent_attempts_average_incorrect": [
+                    stats["recent_attempts_data"]["recent_attempts_average_incorrect"]
+                    for stats in quiz_stats_by_tag.values()
+                ],
+                "recent_attempts_average_unanswered": [
+                    stats["recent_attempts_data"]["recent_attempts_average_unanswered"]
+                    for stats in quiz_stats_by_tag.values()
+                ],
             }
 
     return render_template(
+        request,
         "practice-hub.html",
         flashcards=all_flashcards,
         quizzes=all_quizzes,
@@ -352,5 +507,5 @@ def practice_hub():
         overall_stats=overall_stats,
         quiz_stats_by_tag=quiz_stats_by_tag,
         graph_data=graph_data,
-        recent_attempts_graph_data=recent_attempts_graph_data
+        recent_attempts_graph_data=recent_attempts_graph_data,
     )

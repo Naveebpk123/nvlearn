@@ -4,6 +4,8 @@ import dotenv
 dotenv.load_dotenv()
 
 class Config:
+    TESTING = False
+    CSRF_ENABLED = True
     SECRET_KEY = os.environ.get("SECRET_KEY") or os.urandom(24)
     SQLALCHEMY_DATABASE_URI = "sqlite:///notes.db"
     SEND_FILE_MAX_AGE_DEFAULT = 0

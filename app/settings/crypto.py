@@ -1,14 +1,19 @@
+"""Symmetric Fernet encryption helpers for saved API keys and SMTP credentials."""
+
 import base64
 import hashlib
 from typing import Optional
 
 from cryptography.fernet import Fernet, InvalidToken
-from flask import current_app
+
+from ..config import Config
+from ..core.context import app_config_var
 
 
 def _get_fernet() -> Fernet:
-    """Derive a deterministic Fernet instance from Flask's SECRET_KEY."""
-    secret_key = current_app.config.get("SECRET_KEY") or "dev-fallback-secret-key"
+    """Derive a deterministic Fernet instance from the active SECRET_KEY."""
+    cfg = app_config_var.get() or Config
+    secret_key = getattr(cfg, "SECRET_KEY", None) or "dev-fallback-secret-key"
     digest = hashlib.sha256(str(secret_key).encode("utf-8")).digest()
     key = base64.urlsafe_b64encode(digest)
     return Fernet(key)

@@ -16,11 +16,10 @@ import time
 from zoneinfo import ZoneInfo
 
 import requests
-from flask import current_app, has_request_context
-from flask_login import current_user
 from google import genai
 from google.genai import types
 
+from app.core.context import app_config_var, current_user_var
 from app.settings.crypto import decrypt_secret
 from prompts import *
 from utils import md_to_html
@@ -542,15 +541,10 @@ def build_ai_instructions(contents, username, metadata=False, chat_only=False, n
 # ── Per-user provider & credential helpers ───────────────────────────
 
 def _resolve_user(user=None):
-    """Return the explicitly provided user, or current_user when inside an authenticated request."""
+    """Return the explicitly provided user, or active request/background user."""
     if user is not None:
         return user
-    try:
-        if has_request_context() and getattr(current_user, "is_authenticated", False):
-            return current_user
-    except Exception:
-        pass
-    return None
+    return current_user_var.get()
 
 
 def _get_role_provider(user=None, role="note"):
@@ -605,10 +599,8 @@ def _get_user_ai_timeout(user=None) -> int:
     resolved = _resolve_user(user)
     raw = getattr(resolved, "ai_request_timeout", None) if resolved is not None else None
     if raw is None:
-        try:
-            raw = current_app.config.get("AI_REQUEST_TIMEOUT", 180)
-        except RuntimeError:
-            raw = 180
+        cfg = app_config_var.get()
+        raw = getattr(cfg, "AI_REQUEST_TIMEOUT", 180)
     try:
         val = int(raw)
     except (TypeError, ValueError):

@@ -1,6 +1,7 @@
 import pytest
-from app.models import Flashcard, Quiz, QuizAttempt, User
-from werkzeug.security import generate_password_hash
+from sqlalchemy import select
+
+from app.models import Flashcard, Quiz, QuizAttempt
 
 
 def _create_other_user_and_flashcard(db, other_user, is_saved=False):
@@ -11,8 +12,9 @@ def _create_other_user_and_flashcard(db, other_user, is_saved=False):
         user_id=other_user.id,
         incorrect_ratio=0.0,
     )
-    db.session.add(other_flashcard)
-    db.session.commit()
+    db.add(other_flashcard)
+    db.commit()
+    db.refresh(other_flashcard)
     return other_flashcard
 
 
@@ -30,8 +32,9 @@ def _create_other_user_and_quiz(db, other_user, is_saved=False):
         user_id=other_user.id,
         tags=["secret"],
     )
-    db.session.add(other_quiz)
-    db.session.commit()
+    db.add(other_quiz)
+    db.commit()
+    db.refresh(other_quiz)
     return other_quiz
 
 
@@ -41,13 +44,13 @@ def _create_other_user_and_quiz(db, other_user, is_saved=False):
 def test_practice_hub_requires_login(client):
     response = client.get("/practice-hub")
     assert response.status_code == 302
-    assert "/login" in response.headers["Location"]
+    assert "/login" in response.headers["location"]
 
 
 def test_practice_hub_loads_for_logged_in_user(logged_in_client):
     response = logged_in_client.get("/practice-hub")
     assert response.status_code == 200
-    assert b"Practice Hub" in response.data
+    assert b"Practice Hub" in response.content
 
 
 # ── Ownership — flashcards ────────────────────────────────────────────────────
@@ -58,7 +61,7 @@ def test_user_cannot_view_other_users_flashcards(logged_in_client, db, other_use
     response = logged_in_client.get(f"/flashcards/{other_flashcard.id}")
     assert response.status_code == 404
 
-    still_there = db.session.get(Flashcard, other_flashcard.id)
+    still_there = db.get(Flashcard, other_flashcard.id)
     assert still_there is not None
 
 
@@ -67,9 +70,9 @@ def test_user_cannot_delete_other_users_flashcards(logged_in_client, db, other_u
     flashcard_id = other_flashcard.id
 
     response = logged_in_client.post(f"/delete-flashcards/{flashcard_id}")
-    assert response.get_json() == ["Failed to delete", "error"]
+    assert response.json() == ["Failed to delete", "error"]
 
-    still_there = db.session.get(Flashcard, flashcard_id)
+    still_there = db.get(Flashcard, flashcard_id)
     assert still_there is not None
 
 
@@ -80,9 +83,9 @@ def test_user_cannot_save_attempts_to_other_users_flashcards(logged_in_client, d
         f"/save-flashcards/{other_flashcard.id}",
         json={"incorrect_attempts": 2},
     )
-    assert response.get_json() == {"status": "failed"}
+    assert response.json() == {"status": "failed"}
 
-    db.session.refresh(other_flashcard)
+    db.refresh(other_flashcard)
     assert other_flashcard.is_saved is False
     assert other_flashcard.incorrect_ratio == 0.0
 
@@ -94,10 +97,10 @@ def test_user_cannot_view_other_users_quiz(logged_in_client, db, other_user):
     other_quiz = _create_other_user_and_quiz(db, other_user)
     response = logged_in_client.get(f"/quiz/{other_quiz.id}")
     assert response.status_code == 200
-    assert b"const isError = true;" in response.data
-    assert b"Secret quiz question?" not in response.data
+    assert b"const isError = true;" in response.content
+    assert b"Secret quiz question?" not in response.content
 
-    still_there = db.session.get(Quiz, other_quiz.id)
+    still_there = db.get(Quiz, other_quiz.id)
     assert still_there is not None
 
 
@@ -106,9 +109,9 @@ def test_user_cannot_delete_other_users_quiz(logged_in_client, db, other_user):
     quiz_id = other_quiz.id
 
     response = logged_in_client.post(f"/delete-quiz/{quiz_id}")
-    assert response.get_json() == ["Failed to delete", "error"]
+    assert response.json() == ["Failed to delete", "error"]
 
-    still_there = db.session.get(Quiz, quiz_id)
+    still_there = db.get(Quiz, quiz_id)
     assert still_there is not None
 
 
@@ -119,12 +122,12 @@ def test_user_cannot_save_other_users_quiz(logged_in_client, db, other_user):
         f"/save-quiz/{other_quiz.id}",
         json={"total_questions": 4, "correct_answers": 3, "incorrect_answers": 1},
     )
-    assert response.get_json() == {"error": "failed"}
+    assert response.json() == {"error": "failed"}
 
-    db.session.refresh(other_quiz)
+    db.refresh(other_quiz)
     assert other_quiz.is_saved is False
-    attempts = db.session.scalars(
-        db.select(QuizAttempt).where(QuizAttempt.quiz_id == other_quiz.id)
+    attempts = db.scalars(
+        select(QuizAttempt).where(QuizAttempt.quiz_id == other_quiz.id)
     ).all()
     assert len(attempts) == 0
 
@@ -133,9 +136,9 @@ def test_user_cannot_get_other_users_quiz_data(logged_in_client, db, other_user)
     other_quiz = _create_other_user_and_quiz(db, other_user)
     response = logged_in_client.post(f"/get-quiz-data/{other_quiz.id}")
     assert response.status_code == 404
-    assert response.get_json() == {"error": "Quiz not found"}
+    assert response.json() == {"error": "Quiz not found"}
 
-    still_there = db.session.get(Quiz, other_quiz.id)
+    still_there = db.get(Quiz, other_quiz.id)
     assert still_there is not None
 
 
@@ -143,9 +146,9 @@ def test_user_cannot_view_other_users_quiz_attempts(logged_in_client, db, other_
     other_quiz = _create_other_user_and_quiz(db, other_user)
     response = logged_in_client.get(f"/quiz-attempts/{other_quiz.id}")
     assert response.status_code == 404
-    assert response.get_json() == {"error": "Quiz not found"}
+    assert response.json() == {"error": "Quiz not found"}
 
-    still_there = db.session.get(Quiz, other_quiz.id)
+    still_there = db.get(Quiz, other_quiz.id)
     assert still_there is not None
 
 
@@ -163,17 +166,17 @@ def test_save_flashcard_marks_set_as_saved(logged_in_client, db, user):
         user_id=user.id,
         incorrect_ratio=0.0,
     )
-    db.session.add(flashcard)
-    db.session.commit()
+    db.add(flashcard)
+    db.commit()
 
     response = logged_in_client.post(
         f"/save-flashcards/{flashcard.id}",
         json={"incorrect_attempts": 0},
     )
     assert response.status_code == 200
-    assert response.get_json() == {"status": "saved"}
+    assert response.json() == {"status": "saved"}
 
-    db.session.refresh(flashcard)
+    db.refresh(flashcard)
     assert flashcard.is_saved is True
     assert flashcard.incorrect_ratio == 0.0
 
@@ -192,17 +195,17 @@ def test_save_flashcard_updates_incorrect_ratio(logged_in_client, db, user):
         user_id=user.id,
         incorrect_ratio=0.0,
     )
-    db.session.add(flashcard)
-    db.session.commit()
+    db.add(flashcard)
+    db.commit()
 
     response = logged_in_client.post(
         f"/save-flashcards/{flashcard.id}",
         json={"incorrect_attempts": 3},
     )
     assert response.status_code == 200
-    assert response.get_json() == {"status": "saved"}
+    assert response.json() == {"status": "saved"}
 
-    db.session.refresh(flashcard)
+    db.refresh(flashcard)
     assert flashcard.is_saved is True
     assert flashcard.incorrect_ratio == pytest.approx(0.6)
 
@@ -216,21 +219,21 @@ def test_save_quiz_marks_quiz_saved_and_records_attempt(logged_in_client, db, us
         is_saved=False,
         user_id=user.id,
     )
-    db.session.add(quiz)
-    db.session.commit()
+    db.add(quiz)
+    db.commit()
 
     response = logged_in_client.post(
         f"/save-quiz/{quiz.id}",
         json={"total_questions": 4, "correct_answers": 3, "incorrect_answers": 1},
     )
     assert response.status_code == 200
-    assert response.get_json() == {"status": "saved"}
+    assert response.json() == {"status": "saved"}
 
-    db.session.refresh(quiz)
+    db.refresh(quiz)
     assert quiz.is_saved is True
 
-    attempts = db.session.scalars(
-        db.select(QuizAttempt).where(QuizAttempt.quiz_id == quiz.id)
+    attempts = db.scalars(
+        select(QuizAttempt).where(QuizAttempt.quiz_id == quiz.id)
     ).all()
     assert len(attempts) == 1
     assert attempts[0].correct_answers == 3
@@ -244,8 +247,8 @@ def test_quiz_attempts_returns_history_for_owner(logged_in_client, db, user):
         is_saved=True,
         user_id=user.id,
     )
-    db.session.add(quiz)
-    db.session.commit()
+    db.add(quiz)
+    db.commit()
 
     attempt1 = QuizAttempt(
         quiz_id=quiz.id,
@@ -268,14 +271,13 @@ def test_quiz_attempts_returns_history_for_owner(logged_in_client, db, user):
         incorrect_answers=0,
         unanswered=0,
     )
-    db.session.add_all([attempt1, attempt2, attempt3])
-    db.session.commit()
+    db.add_all([attempt1, attempt2, attempt3])
+    db.commit()
 
     response = logged_in_client.get(f"/quiz-attempts/{quiz.id}")
     assert response.status_code == 200
-    data = response.get_json()
+    data = response.json()
 
     assert len(data["attempts"]) == 3
-    # Most recent first: attempt3 (4), attempt2 (3), attempt1 (2)
     assert [a["correct_answers"] for a in data["attempts"]] == [4, 3, 2]
     assert data["averages"]["average_correct"] == pytest.approx(3.0)

@@ -10,6 +10,7 @@
         </header>
 
         <form id="setupForm" method="POST" action="{{ url_for('auth.setup') }}" novalidate>
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <div class="settings-subcard">
                 <div class="settings-toggle-row">
                     <div class="settings-toggle-text">

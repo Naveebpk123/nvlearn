@@ -1,8 +1,9 @@
 from io import BytesIO
 import zipfile
 
-import pymupdf
 from PIL import Image
+import pymupdf
+from sqlalchemy import select
 
 from app.models import Diagram, Note
 from app.services import extraction_service
@@ -56,7 +57,6 @@ def test_digital_pdf_single_column_inline_image():
 def test_digital_pdf_two_column_reading_order():
     doc = pymupdf.open()
     page = doc.new_page(width=600, height=800)
-    # Left column (x: 40..260)
     page.insert_textbox(
         pymupdf.Rect(40, 100, 260, 180),
         "Left column first block with enough text.",
@@ -67,7 +67,6 @@ def test_digital_pdf_two_column_reading_order():
         "Left column second block with enough text.",
         fontsize=11,
     )
-    # Right column (x: 340..560)
     page.insert_textbox(
         pymupdf.Rect(340, 100, 560, 180),
         "Right column first block with enough text.",
@@ -93,7 +92,6 @@ def test_digital_pdf_two_column_reading_order():
 def test_digital_pdf_spanning_figure_splits_two_columns():
     doc = pymupdf.open()
     page = doc.new_page(width=600, height=800)
-    # Top 2-column band (y: 80..160)
     page.insert_textbox(
         pymupdf.Rect(40, 80, 240, 160),
         "Top left column line one.\nTop left column line two.",
@@ -104,9 +102,7 @@ def test_digital_pdf_spanning_figure_splits_two_columns():
         "Top right column line one.\nTop right column line two.",
         fontsize=11,
     )
-    # Full-width spanning figure (width > 60% of 600 = 360, crossing 300)
     page.insert_image(pymupdf.Rect(60, 220, 540, 360), stream=_make_png_bytes(480, 140))
-    # Bottom 2-column band (y: 420..520)
     page.insert_textbox(
         pymupdf.Rect(40, 420, 240, 520),
         "Bottom left column line one.\nBottom left column line two.",
@@ -186,22 +182,18 @@ def test_camera_upload_12_photos_single_batch_and_inline_crop(
     monkeypatch.setattr("app.uploads.routes.upsert_note_vector", lambda note: None)
 
     files = [
-        (BytesIO(_make_png_bytes(200, 200)), f"photo_{i}.png")
+        ("files", (f"photo_{i}.png", BytesIO(_make_png_bytes(200, 200)), "image/png"))
         for i in range(12)
     ]
-    res = logged_in_client.post(
-        "/upload_note_file",
-        data={"files": files},
-        content_type="multipart/form-data",
-    )
+    res = logged_in_client.post("/upload_note_file", files=files)
     assert res.status_code == 200
-    data = res.get_json()
+    data = res.json()
     assert data["status"] == "success"
     assert calls == [("detect_regions", 12)]
 
-    note = db.session.get(Note, data["note_id"])
+    note = db.get(Note, data["note_id"])
     assert note is not None
-    diagrams = Diagram.query.filter_by(note_id=note.id).all()
+    diagrams = db.scalars(select(Diagram).where(Diagram.note_id == note.id)).all()
     assert len(diagrams) == 1
     expected_link = f"![Diagram](/diagram_image/{diagrams[0].id}.png)"
     assert note.md_content.index("Header notes") < note.md_content.index(expected_link)
@@ -212,16 +204,12 @@ def test_camera_upload_12_photos_single_batch_and_inline_crop(
 def test_upload_images_rejects_over_50mb_budget(logged_in_client, monkeypatch):
     monkeypatch.setattr("app.uploads.routes.MAX_IMAGE_UPLOAD_BYTES", 200)
     files = [
-        (BytesIO(_make_png_bytes(100, 100)), "a.png"),
-        (BytesIO(_make_png_bytes(100, 100)), "b.png"),
+        ("files", ("a.png", BytesIO(_make_png_bytes(100, 100)), "image/png")),
+        ("files", ("b.png", BytesIO(_make_png_bytes(100, 100)), "image/png")),
     ]
-    res = logged_in_client.post(
-        "/upload_note_file",
-        data={"files": files},
-        content_type="multipart/form-data",
-    )
+    res = logged_in_client.post("/upload_note_file", files=files)
     assert res.status_code == 400
-    data = res.get_json()
+    data = res.json()
     assert data["status"] == "error"
     assert "50 MB" in data["message"]
 
@@ -238,7 +226,6 @@ def test_extract_images_regions_splits_oversized_batches(monkeypatch):
         ]
 
     monkeypatch.setattr(extraction_service, "ask_gemini", fake_ask_gemini)
-    # Force budget small enough that 1 image fits per batch, 2nd triggers a new batch
     sample = _make_png_bytes(100, 100)
     monkeypatch.setattr(extraction_service, "MAX_BATCH_BASE64_BYTES", 500)
     monkeypatch.setattr(

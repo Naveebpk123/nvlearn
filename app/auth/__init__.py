@@ -1,5 +1,5 @@
-from flask import Blueprint
+"""Authentication and first-run setup router package."""
 
-bp = Blueprint("auth", __name__)
+from .routes import router
 
-from . import routes  # noqa: E402, F401
+__all__ = ["router"]

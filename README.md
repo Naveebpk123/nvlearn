@@ -1,6 +1,6 @@
 # NVLearn
 
-NVLearn is a Flask-based study companion that helps students turn their notes into active learning material. It combines note taking, AI-assisted organization, flashcards, quizzes, search, and email verification in one personal study workspace.
+NVLearn is a FastAPI-based study companion that helps students turn their notes into active learning material. It combines note taking, AI-assisted organization, flashcards, quizzes, search, and email verification in one personal study workspace.
 
 ## What This Project Solves
 
@@ -21,7 +21,7 @@ In short: NVLearn helps a learner move from passive note storage to active revis
 ## Main Features
 
 - **Self-Configuring Two-Mode Authentication & Setup**:
-  - First-run `/setup` wizard and global `before_request` guard that directs unconfigured instances to initial setup.
+  - First-run `/setup` wizard and request middleware guard that directs unconfigured instances to initial setup.
   - **Single-User Local Mode**: zero-password automatic sign-in (`local@nvlearn.local`) for private desktop/local use with no login prompt.
   - **Multi-User Mode**: account registration and login with password hashing, toggleable 6-digit Gmail OTP verification (`require_email_confirmation`), password visibility toggles, `/logout` session sign-out, and admin **Instance & Account Mode** controls in Settings.
 - **Strict BYOK & Role-Based AI Configuration**:
@@ -78,9 +78,10 @@ In short: NVLearn helps a learner move from passive note storage to active revis
 ## Tech Stack
 
 - Python
-- Flask (application factory + blueprints)
-- Flask-SQLAlchemy / SQLAlchemy / Flask-Migrate (Alembic)
-- Flask-Login / Flask-WTF / WTForms
+- **FastAPI** & **Uvicorn** (`create_app()` ASGI factory + modular `APIRouter`s + `BackgroundTasks`)
+- **Starlette** (`SessionMiddleware` cookie sessions, `StaticFiles`, exception handlers) & **Jinja2** (`Jinja2Templates`)
+- **SQLAlchemy** & **Alembic**
+- **HTTPX** (test client / async transport) & `itsdangerous` / `python-multipart`
 - SQLite (WAL mode + 30s `busy_timeout`)
 - APScheduler
 - python-dotenv
@@ -101,24 +102,22 @@ In short: NVLearn helps a learner move from passive note storage to active revis
 
 ## Architecture at a Glance
 
-NVLearn uses the Flask **application factory** and **blueprint** patterns. Each user-facing feature is a self-contained blueprint under `app/<feature>/`, and shared business logic lives in `app/services/`. This keeps route handlers thin and lets the same helper serve both a route and a background job.
+NVLearn uses a **FastAPI application factory** and modular **`APIRouter`** architecture. Each user-facing feature lives under `app/<feature>/`, shared FastAPI infrastructure (`database.py`, `auth.py`, `flash.py`, `templates.py`, `csrf.py`, `security.py`, `context.py`) lives under `app/core/`, and shared business logic lives in `app/services/`. Blocking AI/OCR calls run off the event loop via `asyncio.to_thread(...)`, and note metadata + vector indexing run immediately after saving via FastAPI `BackgroundTasks`.
 
 ```text
-run.py                          ← start here (dev)
+run.py                          ← start here (uvicorn factory)
     │
     ▼
 app/__init__.py  (create_app)
-    ├── loads Config (app/config.py)
-    ├── enables SQLite WAL + 30s busy_timeout
-    ├── initializes db, migrate, login_manager (app/extensions.py)
-    ├── registers blueprints
+    ├── loads Config (app/config.py) & SQLite WAL + 30s busy_timeout (app/core/database.py)
+    ├── attaches Starlette SessionMiddleware, flash header middleware, & /setup/auth guard
+    ├── mounts /static & registers feature APIRouters
     │     ├── main/      auth/      notes/      uploads/
     │     └── diagrams/  ai/        chat/       practice/   settings/
-    ├── enforces first-run /setup & single-user auth guard
-    └── starts APScheduler (app/jobs.py)
+    └── manages APScheduler via FastAPI lifespan (app/jobs.py)
                 │
                 ▼
-        app/services/*          ← shared business logic
+        app/services/*          ← shared business logic + BackgroundTasks workers
                 │
                 ▼
         ai_service.py, utils.py, vector_store.py, prompts.py
@@ -127,45 +126,53 @@ app/__init__.py  (create_app)
 
 **Why this pattern?**
 
-- **Testability** — `create_app(TestConfig)` returns an isolated app per test run, so tests don't share state or a running server.
-- **Isolation** — changes to one blueprint can't accidentally affect another; each imports only what it needs.
-- **Discoverability** — "the AI code is in `app/ai/`" is easier to find than grepping a single 2000-line file.
-- **No URL changes** — blueprints were added without URL prefixes, so every existing HTTP route, bookmark, and JavaScript `fetch()` call still works exactly as before.
+- **Testability** — `create_app(TestConfig)` returns an isolated FastAPI app backed by an in-memory `StaticPool` SQLite DB and `get_db` dependency override per test run.
+- **Isolation** — each feature owns its own `APIRouter` and imports only the services and dependencies it needs.
+- **Responsive UI** — note creation, editing, and uploads commit immediately to SQLite while FastAPI `BackgroundTasks` handles metadata generation and ChromaDB indexing asynchronously.
+- **No URL changes** — routers are included without legacy URL rewrites, so every existing HTTP route, bookmark, and JavaScript `fetch()` call works identically.
 
 ## Project Structure
 
 ```text
 study-project/
-+-- run.py                 # Application entrypoint — create_app() + app.run()
++-- run.py                 # Application entrypoint — launches Uvicorn on app:create_app
 +-- app/
-|   +-- __init__.py        # create_app() factory, SQLite WAL pragmas, before_request setup/auth guard, system_config context processor, user_loader
-|   +-- config.py          # Config class (SECRET_KEY, DB URI, TTLs, MAX_CONTEXT_TOKENS, DEFAULT_TAGS)
-|   +-- extensions.py      # db, migrate, login_manager, scheduler instances
-|   +-- models.py          # Note, User (with role-based encrypted AI columns & is_admin), SystemConfig, Flashcard, Quiz, QuizAttempt, Diagram, ChatSession, ChatMessage
-|   +-- jobs.py            # Background scheduler jobs (metadata, cleanup, rollback)
+|   +-- __init__.py        # create_app() ASGI factory, SessionMiddleware, flash/auth middleware, lifespan scheduler, error handlers
+|   +-- config.py          # Config class (SECRET_KEY, DB URI, TTLs, MAX_CONTEXT_TOKENS, AI_REQUEST_TIMEOUT, DEFAULT_TAGS)
+|   +-- extensions.py      # APScheduler instance + declarative Base re-export
+|   +-- models.py          # Note, User (with role-based encrypted AI & break settings), SystemConfig, Flashcard, Quiz, QuizAttempt, Diagram, ChatSession, ChatMessage
+|   +-- jobs.py            # Background scheduler jobs + FastAPI BackgroundTasks worker (run_post_save_note_tasks)
+|   +-- core/              # FastAPI infrastructure
+|   |   +-- auth.py        # get_current_user, require_user (302/401), require_admin, session login/logout
+|   |   +-- context.py     # contextvars for active DB session, user, and app config
+|   |   +-- csrf.py        # SessionMiddleware-backed CSRF token helpers
+|   |   +-- database.py    # Engine, SQLite WAL pragmas, SessionLocal, Base, get_db()
+|   |   +-- flash.py       # Session flash queue + X-Flash-Messages header helpers
+|   |   +-- security.py    # Werkzeug-compatible pbkdf2/scrypt password hashing & verification
+|   |   +-- templates.py   # Jinja2Templates bridge with Flask-compatible url_for & globals
 |   +-- services/
 |   |   +-- auth_service.py        # 2FA session helpers
 |   |   +-- diagram_service.py     # diagram linking + multimodal preparation
 |   |   +-- extraction_service.py  # section-wise PDF/DOCX/image OCR + diagram localization
 |   |   +-- metadata_service.py    # AI metadata generation + normalization
 |   |   +-- note_service.py        # vector search, chunking, token trimming, batch summaries
-|   +-- main/              # Home, About, 404 handler
+|   +-- main/              # Home, About
 |   +-- auth/              # First-run /setup, SMTP test, register, login, logout
-|   +-- notes/             # CRUD, bin, search, mermaid conversion
-|   +-- uploads/           # PDF/DOCX/multi-photo camera ingestion
+|   +-- notes/             # CRUD, bin, search, Mermaid conversion, BackgroundTasks indexing
+|   +-- uploads/           # Async PDF/DOCX/multi-photo camera ingestion (asyncio.to_thread + BackgroundTasks)
 |   +-- diagrams/          # save, restore, image serving
-|   +-- ai/                # chat + multi-action AI orchestrator + missing-key warning state
+|   +-- ai/                # chat + async multi-action AI orchestrator + missing-key warning state
 |   +-- chat/              # persistent chat session list, get, rename, delete
 |   +-- practice/          # flashcards, quizzes, analytics
-|   +-- settings/          # Profile, instance auth controls, role-based BYOK AI settings, Fernet crypto helpers
+|   +-- settings/          # Profile, instance auth controls, Break Reminders, role-based BYOK AI settings, Fernet crypto helpers
 |       +-- crypto.py      # SHA-256 + Fernet encrypt_secret / decrypt_secret
-|       +-- routes.py      # Settings UI + profile, role AI key, and instance auth endpoints
+|       +-- routes.py      # Settings UI + profile, role AI key, break prefs, and instance auth endpoints
 +-- ai_service.py          # Strict BYOK role-based routing (Gemini, Cloudflare Workers AI, OpenAI-compatible) + model discovery & timeout handling
 +-- utils.py               # Pure helpers (math-protected md_to_html, 2FA codes, greetings)
-+-- forms.py               # Flask-WTF forms for notes, auth, and verification
 +-- prompts.py             # AI system prompts for chat, notes, flashcards, quizzes, metadata
 +-- vector_store.py        # ChromaDB vector store helpers for note embeddings and semantic search
 +-- sync.py                # Rebuilds ChromaDB vectors from the SQLite notes database
++-- alembic.ini            # Root Alembic configuration pointing to migrations/
 +-- migrations/            # Alembic migration environment and version history
 +-- .env.example           # Example environment variables
 +-- .env                   # Local secrets file, should not be committed
@@ -175,13 +182,13 @@ study-project/
 +-- scripts/
 |   +-- install_drawio.py  # Zero-dependency installer for offline Draw.io static bundle
 +-- static/
-|   +-- css/styles.css     # App styles (light/dark themes, markdown typography, TipTap)
-|   +-- js/script.js       # Client-side interactions, universal Markdown/MathJax renderer
+|   +-- css/styles.css     # App styles (light/dark themes, break overlay, markdown typography, TipTap)
+|   +-- js/script.js       # Client-side interactions, fetch flash interceptor, break timer, Markdown/MathJax renderer
 |   +-- js/nvlearn-eraser.js # Native Draw.io toolbar Vector Eraser (E) plugin next to Freehand (X)
 |   +-- js/tiptap-bundle.js # Local offline-ready TipTap v3 + KaTeX + lowlight bundle
 |   +-- vendor/            # Vendored offline JS/font assets (marked, dompurify, mathjax, apexcharts, katex, optional drawio/)
-+-- templates/             # Jinja templates
-|   +-- tests/             # Pytest suite (149 tests across 9 modules)
++-- templates/             # Jinja2 templates
++-- tests/                 # Pytest suite (FastAPI TestClient across 9 modules)
 ```
 
 ## Requirements
@@ -255,15 +262,14 @@ Generate a persistent `SECRET_KEY` and set it in `.env`:
 python -c "import secrets; print(secrets.token_hex(32))"
 ```
 
-Add `SECRET_KEY=<generated_hex>` to `.env` (this signs Flask sessions and derives the Fernet encryption key for saved API keys and SMTP passwords).
+Add `SECRET_KEY=<generated_hex>` to `.env` (this signs Starlette `SessionMiddleware` cookies and derives the Fernet encryption key for saved API keys and SMTP passwords).
 
 ### 6. Initialize the SQLite Database
 
-With `.env` in place, build `instance/notes.db` from the squashed initial migration:
+With `.env` in place, build `instance/notes.db` using Alembic:
 
 ```powershell
-$env:FLASK_APP = "app:create_app"
-flask db upgrade
+alembic upgrade head
 ```
 
 ### 7. Install Offline Draw.io Support (Optional / Recommended)
@@ -307,7 +313,7 @@ NVLearn runs strictly in **Bring-Your-Own-Key (BYOK)** mode — there are no ser
 
 ### Environment Variables (`.env`)
 
-- **`SECRET_KEY` (Required)**: Signs Flask session cookies and derives the SHA-256 Fernet encryption key used by `app/settings/crypto.py` to encrypt saved AI API keys and SMTP passwords in `instance/notes.db`.
+- **`SECRET_KEY` (Required)**: Signs Starlette `SessionMiddleware` cookies (`nvlearn_session`) and derives the SHA-256 Fernet encryption key used by `app/settings/crypto.py` to encrypt saved AI API keys and SMTP passwords in `instance/notes.db`.
 
   > **Warning:** Do not rotate or delete `SECRET_KEY` after saving API keys or SMTP credentials in the database, or existing encrypted values will no longer decrypt and will need to be re-entered in Settings.
 
@@ -370,13 +376,13 @@ From the project folder with the virtual environment activated:
 python run.py
 ```
 
-`run.py` calls `create_app()` from the `app` package and then starts the Flask development server. It contains:
+`run.py` launches Uvicorn against the `app:create_app` factory:
 
 ```python
-app.run(debug=True, use_reloader=False)
+uvicorn.run("app:create_app", factory=True, host="127.0.0.1", port=5000, reload=False)
 ```
 
-Open the local URL shown in the terminal. It is usually:
+Open the local URL shown in the terminal:
 
 ```text
 http://127.0.0.1:5000
@@ -386,67 +392,55 @@ http://127.0.0.1:5000
 
 | Task | Command |
 | --- | --- |
-| Dev server | `python run.py` |
+| Dev / local ASGI server | `python run.py` |
+| Direct Uvicorn invocation | `uvicorn "app:create_app" --factory --host 127.0.0.1 --port 5000` |
 | Rebuild ChromaDB from `notes.db` | `python sync.py` |
-| Flask CLI (migrations, shell, etc.) | `flask --app app:create_app <command>` |
-| Production (WSGI server) | `gunicorn "app:create_app()"` |
+| Alembic CLI (migrations, status, etc.) | `alembic <command>` |
+| Production (Uvicorn / Gunicorn ASGI) | `uvicorn "app:create_app" --factory --host 0.0.0.0 --port 8000 --workers 1` |
 
-`run.py` is intended for local development only. For production, point a WSGI server at the `create_app()` factory as shown above.
+Note: Keep `--workers 1` when running with SQLite and the built-in APScheduler so scheduled maintenance jobs do not run duplicated across processes.
 
 ## Database Setup
 
-The app uses SQLite, configured in `app/config.py`:
+The app uses SQLite, configured in `app/config.py` and resolved in `app/core/database.py`:
 
 ```python
 # app/config.py
 class Config:
     SQLALCHEMY_DATABASE_URI = "sqlite:///notes.db"
 ```
-Flask stores this database under the app instance folder:
+`resolve_database_url()` resolves relative SQLite URIs under the project's `instance/` folder:
 
 ```text
 instance/notes.db
 ```
 
-On every SQLite connection, `app/__init__.py` enables Write-Ahead Logging (`PRAGMA journal_mode=WAL;`) and a 30-second busy timeout (`PRAGMA busy_timeout=30000;`) so concurrent APScheduler background jobs and web requests do not hit lock errors.
+On every SQLite connection, `app/core/database.py` enables Write-Ahead Logging (`PRAGMA journal_mode=WAL;`) and a 30-second busy timeout (`PRAGMA busy_timeout=30000;`) so concurrent APScheduler jobs, FastAPI `BackgroundTasks`, and web requests do not hit lock errors.
 
-### Managing Schema Changes with Flask-Migrate
+### Managing Schema Changes with Alembic
 
-This repository uses Flask-Migrate (Alembic) in `migrations/`, and `migrations/versions/` is squashed into a clean initial schema migration. Alembic solely manages table creation and schema evolution (`create_app()` does not call `db.create_all()`).
+This repository uses Alembic directly via the root `alembic.ini` (`script_location = migrations`) and `migrations/env.py`. Alembic solely manages table creation and schema evolution (`create_app()` does not call `Base.metadata.create_all()`).
 
-Run all commands from the project folder with the virtual environment activated. Set `FLASK_APP` once per terminal session so you can omit `--app` from every command:
+Run all commands from the project folder with the virtual environment activated. On a brand-new install (with no `instance/notes.db` yet) as well as when pulling new migrations on an existing database, run:
 
 ```powershell
-$env:FLASK_APP = "app:create_app"
+alembic current
+alembic upgrade head
 ```
 
-On a brand-new install (with no `instance/notes.db` yet) as well as when pulling new migrations on an existing database, run:
+`alembic upgrade head` builds `instance/notes.db` cleanly from scratch on fresh installs or applies any pending revisions to an existing database. Back up `instance/notes.db` before upgrading an existing database with important data.
+
+After changing a SQLAlchemy model in `app/models.py`, generate a revision, inspect it, and apply it:
 
 ```powershell
-flask db current
-flask db upgrade
-```
-
-`db upgrade` builds `instance/notes.db` cleanly from scratch on fresh installs or applies any pending revisions to an existing database. Back up `instance/notes.db` before upgrading an existing database with important data.
-
-If you prefer not to set `FLASK_APP`, prefix each command with `--app` instead:
-
-```powershell
-flask --app app:create_app db current
-flask --app app:create_app db upgrade
-```
-
-After changing a SQLAlchemy model in `app/models.py`, generate a revision and inspect it before applying it:
-
-```powershell
-flask db migrate -m "describe the schema change"
-flask db upgrade
+alembic revision --autogenerate -m "describe the schema change"
+alembic upgrade head
 ```
 
 The generated file is placed in `migrations/versions/`. Check the generated `upgrade()` and `downgrade()` operations, commit that file with the model change, and do not edit an already-applied migration in a shared environment. To move back one revision during local development:
 
 ```powershell
-flask db downgrade
+alembic downgrade -1
 ```
 
 ## OCR and Imported Diagrams
@@ -578,7 +572,7 @@ When a break triggers, a non-destructive overlay pauses interaction without clea
 
 ## Main Routes
 
-All routes and their URL paths are unchanged from previous versions. Blueprints were introduced without URL prefixes, so existing bookmarks and JavaScript `fetch()` calls continue to work.
+All routes and URL paths preserve backward compatibility across bookmarks and JavaScript `fetch()` calls. Feature `APIRouter` modules are mounted without prefixes (and `settings` keeps its `/settings` prefix).
 
 | Route | Purpose |
 | --- | --- |
@@ -695,13 +689,13 @@ Only saved quizzes appear in Practice Hub. After taking a quiz, click `Save Quiz
 
 ### Database looks empty
 
-The SQLite database is local to the Flask app instance path. Check:
+The SQLite database is stored relative to the project `instance/` directory. Check:
 
 ```text
 instance/notes.db
 ```
 
-If you delete this file, the app will create a fresh database on next startup.
+If this file is missing, run `alembic upgrade head` to initialize a fresh database.
 
 ### I copied a database, but semantic search cannot find notes
 
@@ -715,22 +709,15 @@ Only active notes are indexed; notes in the bin are intentionally excluded. The 
 
 ### A database migration fails or a column is missing
 
-Check the current revision and apply pending migrations:
+Check the current revision, verify schema status, and apply pending migrations:
 
 ```powershell
-$env:FLASK_APP = "app:create_app"
-flask db current
-flask db upgrade
+alembic current
+alembic check
+alembic upgrade head
 ```
 
-Or without `FLASK_APP`:
-
-```powershell
-flask --app app:create_app db current
-flask --app app:create_app db upgrade
-```
-
-For an important local SQLite database, first copy `instance/notes.db` somewhere safe. If a generated migration is wrong, correct the migration before it is applied; do not delete or rewrite a migration that has already been used by another environment.
+For an important local SQLite database, first copy `instance/notes.db` (and any `-wal`/`-shm` files) somewhere safe. If a generated migration is wrong, correct the migration before it is applied; do not delete or rewrite a migration that has already been used by another environment.
 
 ### OCR output is incomplete or inaccurate
 
@@ -783,48 +770,48 @@ That helps reduce caching, but the browser may still cache files. Try a hard ref
 
 ### Where code lives
 
-- **`run.py`** — entrypoint (dev server + factory call)
-- **`app/__init__.py`** — `create_app()` factory, SQLite WAL/`busy_timeout` pragmas, blueprint registration, `before_request` first-run `/setup` & single-user auth guard, `system_config` context processor, scheduler startup, user loader
+- **`run.py`** — entrypoint launching `uvicorn.run("app:create_app", factory=True, ...)`
+- **`app/__init__.py`** — `create_app()` FastAPI factory, Starlette `SessionMiddleware`, `X-Flash-Messages` header middleware, `/setup` & single-user auth middleware, APScheduler `lifespan`, and HTTP error handlers
 - **`app/config.py`** — all constants and app config (`SECRET_KEY`, DB URI, verification TTL, cooldown, `MAX_CONTEXT_TOKENS`, `AI_REQUEST_TIMEOUT`, `DEFAULT_TAGS`)
-- **`app/extensions.py`** — `db`, `migrate`, `login_manager`, `scheduler` instances
+- **`app/core/`** — FastAPI infrastructure (`database.py`, `auth.py`, `flash.py`, `templates.py`, `csrf.py`, `security.py`, `context.py`)
+- **`app/extensions.py`** — APScheduler instance and declarative `Base` re-export
 - **`app/models.py`** — every SQLAlchemy model (`Note`, `User`, `SystemConfig`, `Flashcard`, `Quiz`, `QuizAttempt`, `Diagram`, `ChatSession`, `ChatMessage`)
-- **`app/jobs.py`** — four background scheduler jobs (respecting `auto_metadata_enabled` and configured **Note & Study Engine** credentials)
-- **`app/services/`** — business logic reused by routes and jobs:
+- **`app/jobs.py`** — four APScheduler maintenance jobs plus `run_post_save_note_tasks` for FastAPI `BackgroundTasks`
+- **`app/services/`** — business logic reused by routes and background workers:
   - `auth_service.py` — 2FA session helpers
   - `diagram_service.py` — diagram linking, multimodal preparation
   - `extraction_service.py` — section-wise PDF/DOCX/image OCR + inline diagram localization
   - `metadata_service.py` — AI metadata generation and normalization
   - `note_service.py` — vector search, chunking, per-user context window (`get_user_context_window`), token trimming, batch summaries, AI note formatting
-- **`app/<blueprint>/`** — routes grouped by feature:
-  - `main/` — home, about, 404
+- **`app/<feature>/`** — modular FastAPI `APIRouter` packages grouped by feature:
+  - `main/` — home, about
   - `auth/` — `/setup`, `/setup/test-smtp`, register, login, logout
-  - `notes/` — CRUD, bin, search, Mermaid
-  - `uploads/` — PDF/DOCX/multi-photo camera ingestion
+  - `notes/` — CRUD, bin, search, Mermaid, instant `BackgroundTasks` metadata/vector updates
+  - `uploads/` — async PDF/DOCX/multi-photo camera ingestion (`asyncio.to_thread` + `BackgroundTasks`)
   - `diagrams/` — save, restore, image serving
-  - `ai/` — chat + multi-action orchestrator
+  - `ai/` — chat + async multi-action orchestrator
   - `chat/` — persistent chat session list, get, rename, delete
   - `practice/` — flashcards, quizzes, analytics
-  - `settings/` — Profile, instance auth controls, role-based BYOK AI settings (`routes.py`), and Fernet encryption (`crypto.py`)
+  - `settings/` — Profile, instance auth controls, Break Reminders, role-based BYOK AI settings (`routes.py`), and Fernet encryption (`crypto.py`)
 - **`ai_service.py`** — strict BYOK routing for **Note & Study Engine** and **Intent Router** across **Google Gemini**, **Cloudflare Workers AI**, and **OpenAI-compatible** endpoints (`/v1/chat/completions`, `/v1/models`), Gemini `"auto"` model discovery & rate-limit cooldowns, and per-user timeout handling
 - **`email_service.py`** — dynamic SMTP credential resolution (`SystemConfig` with `.env` fallback), SMTP tester, and verification email helpers
 - **`utils.py`** — pure helpers (math-protected `md_to_html`, 2FA codes, greetings)
 - **`prompts.py`** — AI prompt templates
 - **`vector_store.py`** — ChromaDB client and sync
-- **`forms.py`** — WTForms definitions
-- **`templates/base.html`** — shared layout, TipTap editor + Equation modal, Draw.io + background Mermaid worker
-- **`static/js/script.js`** — main client behavior and universal Markdown/MathJax renderer
+- **`templates/base.html`** — shared layout, TipTap editor + Equation modal, Draw.io + background Mermaid worker, break reminder overlay
+- **`static/js/script.js`** — main client behavior, `window.fetch` flash-header interceptor, break timer controller, and Markdown/MathJax renderer
 - **`static/js/nvlearn-eraser.js`** — native Draw.io `.geToolbar` Vector Eraser (`E`) plugin placed next to Freehand (`X`) with theme-aware active state, cursor, and scrub highlight
 - **`static/js/tiptap-bundle.js`** — local offline-ready TipTap v3 + KaTeX + lowlight bundle
 - **`tests/`** — pytest suite, fixtures (`conftest.py`), and coverage tests
 
 ### Adding a new endpoint
 
-Add a route to the relevant `app/<blueprint>/routes.py` with `@bp.route(...)`. Reference it in Jinja using the blueprint-qualified name:
+Add a route to the relevant `app/<feature>/routes.py` using `@router.get(...)` / `@router.post(...)` and a unique `name`. Reference it in Jinja via `url_for`:
 
 ```python
 # app/notes/routes.py
-@bp.route("/my_endpoint")
-def my_endpoint():
+@router.get("/my_endpoint", response_class=HTMLResponse, name="my_endpoint")
+def my_endpoint(request: Request, current_user: User = Depends(require_user)):
     ...
 ```
 
@@ -833,67 +820,72 @@ def my_endpoint():
 <a href="{{ url_for('notes.my_endpoint') }}">Go</a>
 ```
 
-### Adding a new feature (blueprint)
+### Adding a new feature (`APIRouter`)
 
-1. Create `app/myfeature/__init__.py`:
-
-   ```python
-   from flask import Blueprint
-   bp = Blueprint("myfeature", __name__)
-   from . import routes  # noqa: E402, F401
-   ```
-
-2. Create `app/myfeature/routes.py`:
+1. Create `app/myfeature/routes.py`:
 
    ```python
-   from . import bp
-   @bp.route("/myfeature")
-   def index():
-       ...
+   from fastapi import APIRouter, Request
+   from fastapi.responses import HTMLResponse
+   from ..core.templates import render_template
+
+   router = APIRouter()
+
+   @router.get("/myfeature", response_class=HTMLResponse, name="myfeature_index")
+   def myfeature_index(request: Request):
+       return render_template(request, "myfeature.html")
    ```
 
-3. Register in `app/__init__.py` inside `create_app()`:
+2. Export `router` in `app/myfeature/__init__.py`:
 
    ```python
-   from .myfeature import bp as myfeature_bp
-   app.register_blueprint(myfeature_bp)
+   from .routes import router
+
+   __all__ = ["router"]
    ```
 
-4. Reference endpoints in templates as `url_for('myfeature.index')`.
+3. Register it in `app/__init__.py` inside `create_app()`:
+
+   ```python
+   from .myfeature import router as myfeature_router
+   app.include_router(myfeature_router)
+   ```
 
 ### Writing tests
 
-The test suite lives in `tests/` and uses an in-memory SQLite database (`sqlite:///:memory:`) with `WTF_CSRF_ENABLED = False`, so tests never touch `instance/notes.db` or send real emails. Because app startup no longer calls `db.create_all()`, `tests/conftest.py` explicitly calls `db.create_all()` (and seeds a default `SystemConfig` row) inside the `app` fixture. The actual `TestConfig` and shared fixtures (`app`, `client`, `db`, `user`, `other_user`, `logged_in_client`) live in `tests/conftest.py`, where `logged_in_client` injects `_user_id` into the session to bypass 2FA email verification. `pytest.ini` sets `pythonpath = .` so root-level modules (`utils`, `ai_service`) are importable from tests.
+The test suite lives in `tests/` and uses an in-memory `StaticPool` SQLite database (`sqlite:///:memory:`) with `CSRF_ENABLED = False`, overriding `get_db` on the FastAPI app so tests never touch `instance/notes.db` or send real emails. Shared fixtures (`app`, `client`, `db`, `user`, `other_user`, `logged_in_client`) live in `tests/conftest.py`, where `client` and `logged_in_client` wrap `fastapi.testclient.TestClient` and `logged_in_client` injects a signed Starlette `nvlearn_session` cookie. `pytest.ini` sets `pythonpath = .` so root-level modules (`utils`, `ai_service`) are importable from tests.
 
 ```python
 # tests/conftest.py
+from fastapi.testclient import TestClient
 import pytest
 from app import create_app
 from app.config import Config
-from app.extensions import db
+from app.core.database import Base, get_db
 
 class TestConfig(Config):
     TESTING = True
     SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"
-    WTF_CSRF_ENABLED = False
+    CSRF_ENABLED = False
+    SECRET_KEY = "test-secret-key"
 
 @pytest.fixture
 def app():
-    app = create_app(TestConfig)
-    with app.app_context():
-        db.create_all()
-        yield app
-        db.drop_all()
+    application = create_app(TestConfig)
+    Base.metadata.create_all(bind=application.state.engine)
+    yield application
+    Base.metadata.drop_all(bind=application.state.engine)
 
 @pytest.fixture
-def client(app):
-    return app.test_client()
+def client(app, db):
+    with TestClient(app, follow_redirects=False) as c:
+        yield c
 ```
 
 #### Running tests
 
 ```powershell
-pip install pytest pytest-cov
+pip install -r requirements-dev.txt
 pytest
 pytest tests/test_notes.py -v
 pytest --cov=app --cov=utils --cov=ai_service --cov-report=term-missing
@@ -901,15 +893,15 @@ pytest --cov=app --cov=utils --cov=ai_service --cov-report=term-missing
 
 #### What's covered
 
-GitHub Actions CI runs `pytest` on pushes and pull requests (149 tests across 9 test modules):
+GitHub Actions CI runs `pytest` on pushes and pull requests (156 tests across 9 test modules):
 
 - `test_utils.py` — pure functions (`md_to_html` with LaTeX preservation, `create_code`, `get_welcome_message`), offline template/Draw.io `ui=kennedy` & Eraser plugin checks
 - `test_ai_service.py` — AI validation helpers, BYOK role routing (Gemini, Cloudflare Workers AI, OpenAI-compatible endpoints), timeout clamping & `ReadTimeout` error handling, pinned vs `"auto"` Gemini discovery
 - `test_services.py` — chunking, `extract_topic_for_search`, `count_tokens`, `get_user_context_window`, `trim_messages_to_budget`
-- `test_notes.py` — notes CRUD, cross-user ownership enforcement, and `xmlpng` diagram save/restore roundtrips
+- `test_notes.py` — notes CRUD, cross-user ownership enforcement, instant `BackgroundTasks` indexing, `X-Flash-Messages` header emission, and `xmlpng` diagram save/restore roundtrips
 - `test_practice.py` — flashcard/quiz ownership + happy paths
-- `test_auth.py` — register/login/logout with mocked email
-- `test_ai.py` — AI orchestrator and Settings AI role endpoints covering Gemini, Cloudflare Workers AI, and OpenAI-compatible routing, model discovery, timeout/context preferences, and error masking
+- `test_auth.py` — register/login/logout with mocked email, first-run `/setup`, single-user auto-login, and CSRF enforcement
+- `test_ai.py` — AI orchestrator, Break Reminders persistence/validation, and Settings AI role endpoints covering Gemini, Cloudflare Workers AI, and OpenAI-compatible routing, model discovery, timeout/context preferences, and error masking
 - `test_chats.py` — persistent chat session list/get/rename/delete, ownership checks, and `/ai-response` history loading & persistence
 - `test_extraction.py` — single-column, two-column, and spanning-figure digital PDF reading order, DOCX inline images/tables/`<mc:Fallback>` deduplication, byte-budget camera batching (>8 photos), diagram `Pillow` cropping, and Tesseract fallback
 
@@ -917,10 +909,10 @@ Pure functions are tested directly. Route ownership tests assert both the respon
 
 ## Production Notes
 
-This project is currently structured for local development. The application factory pattern (introduced in the blueprint refactor) makes deployment straightforward. Before deploying publicly, consider:
+This project is structured around an ASGI application factory (`app:create_app`). Before deploying publicly, consider:
 
-- **WSGI server** — run Gunicorn against the factory: `gunicorn "app:create_app()"`. Do not use `run.py` in production.
-- **Secret key** — `Config.SECRET_KEY` already reads from `os.environ.get("SECRET_KEY")`; set that variable in your deploy environment so keys survive restarts.
-- **Disable debug** — `run.py` enables debug; a WSGI server bypasses `run.py` automatically. Ensure `FLASK_DEBUG` is not set in production.
-- **Production database** — override `SQLALCHEMY_DATABASE_URI` in a `ProdConfig` subclass and point it at PostgreSQL.
-- **CSRF for JSON endpoints** — Flask-WTF covers form submissions; JSON POST routes (`/ai-response`, `/save_diagram`, etc.) need a token check.
+- **ASGI server** — run Uvicorn against the factory: `uvicorn "app:create_app" --factory --host 0.0.0.0 --port 8000`. Do not use `reload=True` in production.
+- **Secret key** — `Config.SECRET_KEY` reads from `os.environ.get("SECRET_KEY")`; set a persistent value in your deploy environment so sessions and encrypted keys survive restarts.
+- **Database** — for multi-worker production deployments, replace SQLite (`instance/notes.db`) with PostgreSQL by setting `SQLALCHEMY_DATABASE_URI` and running background jobs in a single dedicated worker process.
+- **HTTPS cookies** — enable `https_only=True` on Starlette `SessionMiddleware` when serving behind TLS.
+- **CSRF for JSON endpoints** — session-backed CSRF protects HTML forms (`csrf_token(request)`); JSON POST routes (`/ai-response`, `/save_diagram`, etc.) should enforce same-origin checks or a CSRF header token when exposed publicly.

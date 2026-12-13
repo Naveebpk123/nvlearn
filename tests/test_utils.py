@@ -96,5 +96,5 @@ def test_drawio_kennedy_mode_and_eraser_plugin_setup(logged_in_client):
 
     resp = logged_in_client.get("/notes")
     assert resp.status_code == 200
-    assert b"window.NVLEARN_DRAWIO_BASE_URL" in resp.data
-    assert b"window.NVLEARN_DRAWIO_IS_LOCAL" in resp.data
+    assert b"window.NVLEARN_DRAWIO_BASE_URL" in resp.content
+    assert b"window.NVLEARN_DRAWIO_IS_LOCAL" in resp.content

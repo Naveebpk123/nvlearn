@@ -1,5 +1,5 @@
-from flask import Blueprint
+"""Diagram persistence and serving router package."""
 
-bp = Blueprint("diagrams", __name__)
+from .routes import router
 
-from . import routes  # noqa: E402, F401
+__all__ = ["router"]

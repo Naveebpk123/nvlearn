@@ -1,6 +1,4 @@
-from app import create_app
-
-app = create_app()
+import uvicorn
 
 if __name__ == "__main__":
-    app.run(debug=True, use_reloader=False)
+    uvicorn.run("app:create_app", factory=True, host="127.0.0.1", port=5000, reload=False)

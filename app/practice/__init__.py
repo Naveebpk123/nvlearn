@@ -1,5 +1,5 @@
-from flask import Blueprint
+"""Practice hub, flashcards, and quiz router package."""
 
-bp = Blueprint("practice", __name__)
+from .routes import router
 
-from . import routes  # noqa: E402, F401
+__all__ = ["router"]

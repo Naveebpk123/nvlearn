@@ -1,4 +1,7 @@
-from app.models import User
+from sqlalchemy import select
+
+from app.models import SystemConfig, User
+from tests.conftest import get_client_session, make_client
 
 
 # ── Register ──────────────────────────────────────────────────────────────────
@@ -20,7 +23,7 @@ def test_register_with_duplicate_email_shows_error(client, user, monkeypatch):
         },
     )
     assert response.status_code == 200
-    assert b"already registered" in response.data
+    assert b"already registered" in response.content
 
 
 def test_register_with_short_password_shows_error(client, monkeypatch):
@@ -34,7 +37,7 @@ def test_register_with_short_password_shows_error(client, monkeypatch):
         },
     )
     assert response.status_code == 200
-    assert b"at least" in response.data
+    assert b"at least" in response.content
 
 
 def test_register_with_valid_data_starts_verification(client, db, monkeypatch):
@@ -48,12 +51,12 @@ def test_register_with_valid_data_starts_verification(client, db, monkeypatch):
         },
     )
     assert response.status_code == 200
-    with client.session_transaction() as sess:
-        assert "pending_register" in sess
-        assert sess["pending_register"]["email"] == "new@example.com"
+    sess = get_client_session(client)
+    assert "pending_register" in sess
+    assert sess["pending_register"]["email"] == "new@example.com"
 
-    created = db.session.scalars(
-        db.select(User).where(User.email == "new@example.com")
+    created = db.scalars(
+        select(User).where(User.email == "new@example.com")
     ).one_or_none()
     assert created is None
 
@@ -68,8 +71,7 @@ def test_register_verification_with_correct_code_creates_user(client, db, monkey
             "password": "password123",
         },
     )
-    with client.session_transaction() as sess:
-        code = sess["pending_auth_code"]
+    code = get_client_session(client)["pending_auth_code"]
 
     response = client.post(
         "/register",
@@ -77,10 +79,10 @@ def test_register_verification_with_correct_code_creates_user(client, db, monkey
         follow_redirects=True,
     )
     assert response.status_code == 200
-    assert b"My Notes" in response.data
+    assert b"My Notes" in response.content
 
-    created = db.session.scalars(
-        db.select(User).where(User.email == "new@example.com")
+    created = db.scalars(
+        select(User).where(User.email == "new@example.com")
     ).one_or_none()
     assert created is not None
     assert created.email == "new@example.com"
@@ -98,7 +100,7 @@ def test_register_verification_with_wrong_code_shows_error(client, monkeypatch):
     )
     response = client.post("/register", data={"code": "000000"})
     assert response.status_code == 200
-    assert b"That verification code is incorrect." in response.data
+    assert b"That verification code is incorrect." in response.content
 
 
 def test_register_verification_clears_pending_after_success(client, monkeypatch):
@@ -111,13 +113,12 @@ def test_register_verification_clears_pending_after_success(client, monkeypatch)
             "password": "password123",
         },
     )
-    with client.session_transaction() as sess:
-        code = sess["pending_auth_code"]
+    code = get_client_session(client)["pending_auth_code"]
 
     client.post("/register", data={"code": code}, follow_redirects=True)
-    with client.session_transaction() as sess:
-        assert sess.get("pending_register") is None
-        assert sess.get("pending_auth_code") is None
+    sess = get_client_session(client)
+    assert sess.get("pending_register") is None
+    assert sess.get("pending_auth_code") is None
 
 
 # ── Login ─────────────────────────────────────────────────────────────────────
@@ -135,7 +136,7 @@ def test_login_with_wrong_password_shows_error(client, user, monkeypatch):
         data={"email": user.email, "password": "wrongpassword"},
     )
     assert response.status_code == 200
-    assert b"Incorrect login credentials." in response.data
+    assert b"Incorrect login credentials." in response.content
 
 
 def test_login_with_unknown_email_shows_error(client, monkeypatch):
@@ -145,7 +146,7 @@ def test_login_with_unknown_email_shows_error(client, monkeypatch):
         data={"email": "nobody@example.com", "password": "password123"},
     )
     assert response.status_code == 200
-    assert b"Incorrect login credentials." in response.data
+    assert b"Incorrect login credentials." in response.content
 
 
 def test_login_with_valid_credentials_sends_verification_email(
@@ -157,9 +158,9 @@ def test_login_with_valid_credentials_sends_verification_email(
         data={"email": user.email, "password": "password123"},
     )
     assert response.status_code == 200
-    with client.session_transaction() as sess:
-        assert "pending_login" in sess
-        assert sess["pending_login"]["user_id"] == user.id
+    sess = get_client_session(client)
+    assert "pending_login" in sess
+    assert sess["pending_login"]["user_id"] == user.id
 
 
 def test_login_verification_with_correct_code_logs_user_in(client, user, monkeypatch):
@@ -168,8 +169,7 @@ def test_login_verification_with_correct_code_logs_user_in(client, user, monkeyp
         "/login",
         data={"email": user.email, "password": "password123"},
     )
-    with client.session_transaction() as sess:
-        code = sess["pending_auth_code"]
+    code = get_client_session(client)["pending_auth_code"]
 
     response = client.post(
         "/login",
@@ -177,7 +177,7 @@ def test_login_verification_with_correct_code_logs_user_in(client, user, monkeyp
         follow_redirects=True,
     )
     assert response.status_code == 200
-    assert b"My Notes" in response.data
+    assert b"My Notes" in response.content
 
     notes_response = client.get("/notes")
     assert notes_response.status_code == 200
@@ -191,7 +191,7 @@ def test_login_verification_with_wrong_code_shows_error(client, user, monkeypatc
     )
     response = client.post("/login", data={"code": "000000"})
     assert response.status_code == 200
-    assert b"That verification code is incorrect." in response.data
+    assert b"That verification code is incorrect." in response.content
 
 
 # ── Logout ────────────────────────────────────────────────────────────────────
@@ -199,57 +199,58 @@ def test_login_verification_with_wrong_code_shows_error(client, user, monkeypatc
 
 def test_logout_clears_session(logged_in_client):
     response = logged_in_client.post("/logout")
-    data = response.get_json()
+    data = response.json()
     assert data[1] == "success"
 
     notes_response = logged_in_client.get("/notes")
     assert notes_response.status_code == 302
-    assert "/login" in notes_response.headers["Location"]
+    assert "/login" in notes_response.headers["location"]
 
 
 def test_logout_requires_login(client):
     response = client.post("/logout")
     assert response.status_code == 302
-    assert "/login" in response.headers["Location"]
+    assert "/login" in response.headers["location"]
+
+    api_resp = client.post("/logout", headers={"X-Requested-With": "fetch"})
+    assert api_resp.status_code == 401
 
 
 # ── First-Run Setup, Single-User Local Mode, & Conditional OTP ────────────────
 
 
 def _reset_to_fresh_setup(db):
-    from app.models import SystemConfig
-
-    cfg = db.session.get(SystemConfig, 1)
+    cfg = db.get(SystemConfig, 1)
     cfg.setup_completed = False
     cfg.allow_separate_accounts = False
     cfg.require_email_confirmation = True
-    db.session.commit()
+    db.commit()
 
 
 def test_first_run_redirects_to_setup(client, db):
     _reset_to_fresh_setup(db)
     resp = client.get("/notes")
     assert resp.status_code == 302
-    assert "/setup" in resp.headers["Location"]
+    assert "/setup" in resp.headers["location"]
 
 
-def test_setup_single_user_local_mode_and_autologin(client, db):
+def test_setup_single_user_local_mode_and_autologin(app, client, db):
     _reset_to_fresh_setup(db)
     resp = client.post(
         "/setup",
         data={"local_username": "Naveen"},
         follow_redirects=False,
     )
-    assert resp.status_code == 302
-    assert resp.headers["Location"].endswith("/")
+    assert resp.status_code == 303
+    assert resp.headers["location"].endswith("/")
 
-    local_user = db.session.scalars(db.select(User)).one()
+    local_user = db.scalars(select(User)).one()
     assert local_user.name == "Naveen"
     assert local_user.email == "local@nvlearn.local"
     assert local_user.is_admin is True
 
     # New unauthenticated client auto-logs into single-user local mode
-    fresh_client = client.application.test_client()
+    fresh_client = make_client(app)
     notes_resp = fresh_client.get("/notes")
     assert notes_resp.status_code == 200
 
@@ -258,7 +259,7 @@ def test_setup_single_user_local_mode_and_autologin(client, db):
     assert fresh_client.get("/register").status_code == 302
 
 
-def test_multi_user_without_email_confirmation_skips_otp(client, db):
+def test_multi_user_without_email_confirmation_skips_otp(app, client, db):
     _reset_to_fresh_setup(db)
     resp = client.post(
         "/setup",
@@ -271,10 +272,10 @@ def test_multi_user_without_email_confirmation_skips_otp(client, db):
         },
         follow_redirects=False,
     )
-    assert resp.status_code == 302
+    assert resp.status_code == 303
 
     # Register another user without OTP
-    client2 = client.application.test_client()
+    client2 = make_client(app)
     reg_resp = client2.post(
         "/register",
         data={
@@ -284,20 +285,20 @@ def test_multi_user_without_email_confirmation_skips_otp(client, db):
         },
         follow_redirects=False,
     )
-    assert reg_resp.status_code == 302
-    created = db.session.scalars(
-        db.select(User).where(User.email == "second@example.com")
+    assert reg_resp.status_code == 303
+    created = db.scalars(
+        select(User).where(User.email == "second@example.com")
     ).one_or_none()
     assert created is not None
 
     # Login without OTP
-    client3 = client.application.test_client()
+    client3 = make_client(app)
     login_resp = client3.post(
         "/login",
         data={"email": "second@example.com", "password": "password123"},
         follow_redirects=False,
     )
-    assert login_resp.status_code == 302
+    assert login_resp.status_code == 303
     assert client3.get("/notes").status_code == 200
 
 
@@ -312,4 +313,35 @@ def test_setup_test_smtp_endpoint(client, db, monkeypatch):
         json={"smtp_email": "test@gmail.com", "smtp_app_password": "abcd"},
     )
     assert resp.status_code == 200
-    assert resp.get_json()["status"] == "success"
+    assert resp.json()["status"] == "success"
+
+
+def test_csrf_enforced_when_enabled(app, client, user):
+    import re
+
+    app.state.config.CSRF_ENABLED = True
+    try:
+        bad = client.post(
+            "/login",
+            data={"email": user.email, "password": "wrongpassword"},
+        )
+        assert bad.status_code == 400
+
+        login_page = client.get("/login")
+        match = re.search(
+            r'<input[^>]*name="csrf_token"[^>]*value="([^"]+)"',
+            login_page.text,
+        )
+        assert match is not None
+        ok = client.post(
+            "/login",
+            data={
+                "csrf_token": match.group(1),
+                "email": user.email,
+                "password": "wrongpassword",
+            },
+        )
+        assert ok.status_code == 200
+        assert b"Incorrect login credentials." in ok.content
+    finally:
+        app.state.config.CSRF_ENABLED = False

@@ -14,19 +14,19 @@ quota proportional to your note count. Only run it when you need to.
 
 import sys
 
-from app import create_app
-from app.extensions import db
+from sqlalchemy import select
+
+from app.core.database import SessionLocal
 from app.models import Note
 from vector_store import sync_notes_to_chroma
 
 
 def main():
     """Rebuild ChromaDB vector embeddings for all non-binned notes in SQLite."""
-    app = create_app()
-
-    with app.app_context():
-        active = db.session.scalars(
-            db.select(Note).where(Note.in_bin != True)  # noqa: E712
+    db = SessionLocal()
+    try:
+        active = db.scalars(
+            select(Note).where(Note.in_bin != True)  # noqa: E712
         ).all()
 
         if not active:
@@ -37,7 +37,7 @@ def main():
         print("This will call the embedding API per note. Starting...")
 
         try:
-            synced, failed = sync_notes_to_chroma(db.session, Note)
+            synced, failed = sync_notes_to_chroma(db, Note)
         except Exception as e:
             print(f"\nSync aborted: {e}", file=sys.stderr)
             return 1
@@ -52,6 +52,8 @@ def main():
             return 1
 
         return 0
+    finally:
+        db.close()
 
 
 if __name__ == "__main__":

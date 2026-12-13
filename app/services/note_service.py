@@ -2,16 +2,21 @@ import math
 import re
 from typing import Any, Dict, List, Optional
 
-from flask import current_app, has_request_context
-from flask_login import current_user
+import logging
+import math
+import re
+from typing import Any, Dict, List, Optional
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
 from ai_service import ask_gemini, is_ai_error
 from vector_store import search_notes_vector
 
-from ..extensions import db
+from ..core.context import app_config_var, current_user_var
+from ..core.database import get_active_db
 from ..models import Note, User
 from .diagram_service import prepare_note_and_diagrams
-
-import logging
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +46,11 @@ def extract_topic_for_search(instruction: str) -> str:
 
 
 def get_vector_matched_notes(
-    topic: str, user_id: int, edit_mode: bool = False, for_search: bool = False
+    topic: str,
+    user_id: int,
+    edit_mode: bool = False,
+    for_search: bool = False,
+    db: Optional[Session] = None,
 ):
     """Query ChromaDB for notes matching topic and return (notes, message, is_error)."""
     if edit_mode:
@@ -53,62 +62,73 @@ def get_vector_matched_notes(
     if is_ai_error(vector_res):
         return [], vector_res.get("msg"), True
 
+    session = db or get_active_db()
     notes = []
-    for note_id in vector_res.get("note_ids", []):
-        try:
-            note = db.session.get(Note, int(note_id))
-        except (TypeError, ValueError):
-            continue
-        if note and note.user_id == user_id and not note.in_bin:
-            notes.append(note)
+    if session is not None:
+        for note_id in vector_res.get("note_ids", []):
+            try:
+                note = session.get(Note, int(note_id))
+            except (TypeError, ValueError):
+                continue
+            if note and note.user_id == user_id and not note.in_bin:
+                notes.append(note)
     return notes, vector_res.get("msg"), False
 
 
-def get_keyword_and_vector_matched_notes(query: str, user_id: int):
+def get_keyword_and_vector_matched_notes(
+    query: str, user_id: int, db: Optional[Session] = None
+):
     """Combine SQL title-substring matches with ChromaDB semantic matches, deduplicated by note ID."""
-    title_notes = db.session.scalars(
-        db.select(Note)
-        .where(Note.user_id == user_id)
-        .where(Note.in_bin != True)  # noqa: E712
-        .where(Note.title.contains(query))
-        .order_by(Note.title)
-    ).all()
+    session = db or get_active_db()
+    title_notes = (
+        session.scalars(
+            select(Note)
+            .where(Note.user_id == user_id)
+            .where(Note.in_bin != True)  # noqa: E712
+            .where(Note.title.contains(query))
+            .order_by(Note.title)
+        ).all()
+        if session is not None
+        else []
+    )
 
     vector_notes, _, _ = get_vector_matched_notes(
-        topic=query, user_id=user_id, for_search=True
+        topic=query, user_id=user_id, for_search=True, db=session
     )
     seen_ids = {note.id for note in title_notes}
     return title_notes + [note for note in vector_notes if note.id not in seen_ids]
 
 
-def get_notes_for_action(topic: str, user_id: int, edit_mode: bool = False):
+def get_notes_for_action(
+    topic: str,
+    user_id: int,
+    edit_mode: bool = False,
+    db: Optional[Session] = None,
+):
     """Resolve notes for an AI action, supporting 'all_notes' or semantic topic search."""
+    session = db or get_active_db()
     clean_topic = (topic or "").strip().lower()
     if clean_topic in ("all_notes", "all notes") and not edit_mode:
-        all_notes = db.session.scalars(
-            db.select(Note).where(Note.user_id == user_id).where(Note.in_bin != True)  # noqa: E712
-        ).all()
+        all_notes = (
+            session.scalars(
+                select(Note).where(Note.user_id == user_id).where(Note.in_bin != True)  # noqa: E712
+            ).all()
+            if session is not None
+            else []
+        )
         if not all_notes:
             return [], "You do not have any notes saved yet.", False
         return all_notes, None, False
-    return get_vector_matched_notes(topic, user_id, edit_mode=edit_mode)
+    return get_vector_matched_notes(topic, user_id, edit_mode=edit_mode, db=session)
 
 
 def get_user_context_window(user=None) -> int:
     """Return the clamped AI context token budget (2048..131072) for user or app default."""
-    resolved = user
-    if (
-        resolved is None
-        and has_request_context()
-        and getattr(current_user, "is_authenticated", False)
-    ):
-        resolved = current_user
+    resolved = user if user is not None else current_user_var.get()
     raw = getattr(resolved, "ai_context_window", None) if resolved is not None else None
     if raw is None:
-        try:
-            raw = current_app.config.get("MAX_CONTEXT_TOKENS", 6000)
-        except RuntimeError:
-            raw = 6000
+        cfg = app_config_var.get()
+        raw = getattr(cfg, "MAX_CONTEXT_TOKENS", 6000)
     try:
         val = int(raw)
     except (TypeError, ValueError):
@@ -153,14 +173,18 @@ def trim_messages_to_budget(messages: list, max_tokens: int) -> list:
 
 
 def chunk_notes_content(
-    notes: list, char_limit: Optional[int] = None, user_id: int = None
+    notes: list,
+    char_limit: Optional[int] = None,
+    user_id: Optional[int] = None,
+    db: Optional[Session] = None,
 ):
     """Split notes into budget-limited batches, preserving associated diagram images when user_id is set."""
+    session = db or get_active_db()
     if char_limit is None:
         resolved_user = None
-        if user_id is not None:
+        if user_id is not None and session is not None:
             try:
-                resolved_user = db.session.get(User, user_id)
+                resolved_user = session.get(User, user_id)
             except Exception:
                 resolved_user = None
         available_tokens = get_history_token_budget(resolved_user)

@@ -1,16 +1,27 @@
+"""SQLAlchemy ORM models for NVLearn."""
+
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from flask_login import UserMixin
 from sqlalchemy import (
-    JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, text,
+    JSON,
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    func,
+    select,
+    text,
 )
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 
-from .extensions import db
+from .core.database import Base, get_active_db
 
 
-class Note(db.Model):
+class Note(Base):
     __tablename__ = "notes"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     title: Mapped[str] = mapped_column(String(100), nullable=False)
@@ -29,7 +40,7 @@ class Note(db.Model):
     )
 
 
-class User(db.Model, UserMixin):
+class User(Base):
     __tablename__ = "users"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     email: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
@@ -81,8 +92,13 @@ class User(db.Model, UserMixin):
     is_admin: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True, default=False)
     notes = relationship("Note", backref="author", lazy=True)
 
+    @property
+    def is_authenticated(self) -> bool:
+        """Return True for authenticated database User instances."""
+        return True
 
-class SystemConfig(db.Model):
+
+class SystemConfig(Base):
     __tablename__ = "system_config"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     setup_completed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -96,12 +112,15 @@ class SystemConfig(db.Model):
     smtp_app_password_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     @classmethod
-    def get_config(cls) -> "SystemConfig":
+    def get_config(cls, db: Optional[Session] = None) -> "SystemConfig":
         """Fetch singleton config row id=1, creating it safely for existing installs."""
-        cfg = db.session.get(cls, 1)
+        session = db or get_active_db()
+        if session is None:
+            raise RuntimeError("SystemConfig.get_config() requires an active DB session")
+        cfg = session.get(cls, 1)
         if cfg is None:
             has_existing_users = (
-                db.session.scalar(db.select(db.func.count(User.id))) or 0
+                session.scalar(select(func.count(User.id))) or 0
             ) > 0
             cfg = cls(
                 id=1,
@@ -109,12 +128,12 @@ class SystemConfig(db.Model):
                 allow_separate_accounts=has_existing_users,
                 require_email_confirmation=True,
             )
-            db.session.add(cfg)
-            db.session.commit()
+            session.add(cfg)
+            session.commit()
         return cfg
 
 
-class Flashcard(db.Model):
+class Flashcard(Base):
     __tablename__ = "flashcards"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     card_data: Mapped[Dict[str, Any]] = mapped_column(JSON)
@@ -123,7 +142,7 @@ class Flashcard(db.Model):
     incorrect_ratio: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
 
 
-class Quiz(db.Model):
+class Quiz(Base):
     __tablename__ = "quizzes"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     title: Mapped[str] = mapped_column(String(200), nullable=False, server_default="Untitled Quiz")
@@ -139,7 +158,7 @@ class Quiz(db.Model):
     )
 
 
-class QuizAttempt(db.Model):
+class QuizAttempt(Base):
     __tablename__ = "quiz_attempts"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     quiz_id: Mapped[int] = mapped_column(Integer, ForeignKey("quizzes.id"), nullable=False)
@@ -153,7 +172,7 @@ class QuizAttempt(db.Model):
     quiz: Mapped["Quiz"] = relationship("Quiz", back_populates="attempts")
 
 
-class Diagram(db.Model):
+class Diagram(Base):
     __tablename__ = "diagrams"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     diagram_data: Mapped[Text] = mapped_column(Text, nullable=False)
@@ -166,7 +185,8 @@ class Diagram(db.Model):
     )
     dirty_since: Mapped[datetime] = mapped_column(DateTime, default=None, nullable=True)
 
-class ChatSession(db.Model):
+
+class ChatSession(Base):
     __tablename__ = "chat_sessions"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -191,7 +211,7 @@ class ChatSession(db.Model):
     )
 
 
-class ChatMessage(db.Model):
+class ChatMessage(Base):
     __tablename__ = "chat_messages"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

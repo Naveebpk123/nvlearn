@@ -7,30 +7,25 @@
         <h1 id="noteTitleDisplay">Add a note</h1>
     </header>
     <form class="form" method="POST" novalidate id="edit-note-form">
-        {{ form.hidden_tag() }}
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <div class="form-control">
-            {{form.title.label}}
-            {{form.title(class="form-input"+(" invalid" if form.title.errors else ""), placeholder="Title of note", id="noteTitleInput")}}
-            {% if form.title.errors %}
-                {% for error in form.title.errors %}
-                    <span class="error-message">{{error}}</span>
-                {% endfor %}
+            <label for="noteTitleInput">Note title</label>
+            <input type="text" id="noteTitleInput" name="title" class="form-input{{ ' invalid' if errors and errors.get('title') else '' }}" placeholder="Title of note" value="{{ (form_data or {}).get('title', '') }}" required minlength="4" maxlength="30">
+            {% if errors and errors.get('title') %}
+                <span class="error-message">{{ errors.get('title') }}</span>
             {% endif %}
-
         </div>
         <div class="form-control">
-            {{form.content.label}}
+            <label for="markdownEditor">Note Content</label>
             <div>
-                {{form.content(class="form-input"+(" invalid" if form.content.errors else ""), id="markdownEditor")}}
-                {% if form.content.errors %}
-                    {% for error in form.content.errors %}
-                        <span class="error-message">{{error}}</span>
-                    {% endfor %}
+                <textarea id="markdownEditor" name="content" class="form-input{{ ' invalid' if errors and errors.get('content') else '' }}" required>{{ (form_data or {}).get('content', '') }}</textarea>
+                {% if errors and errors.get('content') %}
+                    <span class="error-message">{{ errors.get('content') }}</span>
                 {% endif %}
             </div>
         </div>
         <div class="action-buttons">
-            {{form.submit(class="button")}}
+            <input type="submit" class="button" value="Add Note">
             <a class="button cancel" href="{{url_for('notes.notes')}}">Cancel</a>
         </div>
     </form>

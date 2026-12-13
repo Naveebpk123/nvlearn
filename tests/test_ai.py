@@ -1,5 +1,9 @@
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
 from app.ai import routes as ai_routes
-from app.models import Note
+from app.models import Note, User
+from tests.conftest import get_client_session
 
 
 # ── Auth guard ────────────────────────────────────────────────────────────────
@@ -8,19 +12,18 @@ from app.models import Note
 def test_ai_chat_requires_login(client):
     response = client.get("/ai-chat")
     assert response.status_code == 302
-    assert "/login" in response.headers["Location"]
+    assert "/login" in response.headers["location"]
 
 
 def test_ai_chat_loads_for_logged_in_user(logged_in_client):
     response = logged_in_client.get("/ai-chat")
     assert response.status_code == 200
-    assert b"Test User" in response.data
+    assert b"Test User" in response.content
 
 
 def test_ai_response_requires_login(client):
     response = client.post("/ai-response", json={"contents": []})
-    assert response.status_code == 302
-    assert "/login" in response.headers["Location"]
+    assert response.status_code == 401
 
 
 # ── Chat action ───────────────────────────────────────────────────────────────
@@ -34,10 +37,13 @@ def test_ai_response_chat_returns_html(logged_in_client, monkeypatch):
     )
     response = logged_in_client.post("/ai-response", json={"contents": []})
     assert response.status_code == 200
-    data = response.get_json()
-    assert data["chat"] == "<p>Hello</p>"
-    assert data["flashcard_id"] is None
-    assert data["quiz_id"] is None
+    assert response.json() == {
+        "chat": "<p>Hello</p>",
+        "flashcard_id": None,
+        "quiz_id": None,
+        "mermaid_notes": [],
+        "session_id": None,
+    }
 
 
 def test_ai_response_chat_does_not_create_note(logged_in_client, db, user, monkeypatch):
@@ -48,7 +54,7 @@ def test_ai_response_chat_does_not_create_note(logged_in_client, db, user, monke
     )
     response = logged_in_client.post("/ai-response", json={"contents": []})
     assert response.status_code == 200
-    notes = db.session.scalars(db.select(Note).where(Note.user_id == user.id)).all()
+    notes = db.scalars(select(Note).where(Note.user_id == user.id)).all()
     assert len(notes) == 0
 
 
@@ -77,8 +83,8 @@ def test_ai_response_create_note_creates_note_for_user(
 
     response = logged_in_client.post("/ai-response", json={"contents": []})
     assert response.status_code == 200
-    note = db.session.scalars(
-        db.select(Note).where(Note.user_id == user.id, Note.title == "AI Study Note")
+    note = db.scalars(
+        select(Note).where(Note.user_id == user.id, Note.title == "AI Study Note")
     ).one_or_none()
     assert note is not None
     assert note.md_content == "# AI Study Note"
@@ -106,7 +112,7 @@ def test_ai_response_create_note_records_in_response(
 
     response = logged_in_client.post("/ai-response", json={"contents": []})
     assert response.status_code == 200
-    data = response.get_json()
+    data = response.json()
     assert "Made new note" in data["chat"]
     assert "AI Study Note" in data["chat"]
 
@@ -127,7 +133,7 @@ def test_ai_response_handles_router_error(logged_in_client, monkeypatch):
     )
     response = logged_in_client.post("/ai-response", json={"contents": []})
     assert response.status_code == 200
-    data = response.get_json()
+    data = response.json()
     assert "router failed" in data["chat"]
 
 
@@ -148,8 +154,8 @@ def test_ai_response_handles_rate_limit_sets_cooldown(logged_in_client, monkeypa
     )
     response = logged_in_client.post("/ai-response", json={"contents": []})
     assert response.status_code == 200
-    with logged_in_client.session_transaction() as sess:
-        assert "note_action_cooldown_until" in sess
+    sess = get_client_session(logged_in_client)
+    assert "note_action_cooldown_until" in sess
 
 
 def test_ai_response_handles_gemini_error(logged_in_client, db, user, monkeypatch):
@@ -161,8 +167,8 @@ def test_ai_response_handles_gemini_error(logged_in_client, db, user, monkeypatc
         user_id=user.id,
         meta_data={},
     )
-    db.session.add(note)
-    db.session.commit()
+    db.add(note)
+    db.commit()
 
     monkeypatch.setattr(
         ai_routes,
@@ -173,7 +179,7 @@ def test_ai_response_handles_gemini_error(logged_in_client, db, user, monkeypatc
         ai_routes, "get_notes_for_action", lambda *args, **kwargs: ([note], None, False)
     )
     monkeypatch.setattr(
-        ai_routes, "chunk_notes_content", lambda notes, user_id=None: ["Some content"]
+        ai_routes, "chunk_notes_content", lambda notes, user_id=None, db=None: ["Some content"]
     )
     monkeypatch.setattr(
         ai_routes,
@@ -183,7 +189,7 @@ def test_ai_response_handles_gemini_error(logged_in_client, db, user, monkeypatc
 
     response = logged_in_client.post("/ai-response", json={"contents": []})
     assert response.status_code == 200
-    data = response.get_json()
+    data = response.json()
     assert "gemini failed" in data["chat"]
 
 
@@ -193,12 +199,12 @@ def test_ai_response_handles_gemini_error(logged_in_client, db, user, monkeypatc
 def test_ai_chat_shows_warning_banner_when_no_api_key(logged_in_client):
     resp = logged_in_client.get("/ai-chat")
     assert resp.status_code == 200
-    assert b"No AI API key configured" in resp.data
-    assert b"Note &amp; Study Engine" in resp.data
-    assert b"Intent Router" in resp.data
-    assert b"/settings/#ai" in resp.data
-    assert b'id="user-input"' in resp.data
-    assert b"disabled" in resp.data
+    assert b"No AI API key configured" in resp.content
+    assert b"Note &amp; Study Engine" in resp.content
+    assert b"Intent Router" in resp.content
+    assert b"/settings/#ai" in resp.content
+    assert b'id="user-input"' in resp.content
+    assert b"disabled" in resp.content
 
 
 def test_ai_chat_hides_warning_banner_when_user_has_gemini_key(
@@ -210,11 +216,11 @@ def test_ai_chat_hides_warning_banner_when_user_has_gemini_key(
     user.note_gemini_key_encrypted = encrypt_secret("AIza-fake-key-1234")
     user.router_ai_provider = "gemini"
     user.router_gemini_key_encrypted = encrypt_secret("AIza-fake-router-1234")
-    db.session.commit()
+    db.commit()
 
     resp = logged_in_client.get("/ai-chat")
     assert resp.status_code == 200
-    assert b"No AI API key configured" not in resp.data
+    assert b"No AI API key configured" not in resp.content
 
 
 def test_ai_response_returns_400_json_when_missing_api_key(logged_in_client):
@@ -223,7 +229,7 @@ def test_ai_response_returns_400_json_when_missing_api_key(logged_in_client):
         json={"contents": [{"role": "user", "contents": "Hello"}]},
     )
     assert resp.status_code == 400
-    data = resp.get_json()
+    data = resp.json()
     assert data["status"] == "error"
     assert data["redirect"] == "/settings#ai"
 
@@ -236,8 +242,8 @@ def test_settings_openai_compatible_fetch_save_test_remove(
 
     page_resp = logged_in_client.get("/settings/")
     assert page_resp.status_code == 200
-    assert b"OpenAI-Compatible" in page_resp.data
-    assert b"noteOaiBaseUrlInput" in page_resp.data
+    assert b"OpenAI-Compatible" in page_resp.content
+    assert b"noteOaiBaseUrlInput" in page_resp.content
 
     def fake_get(url, headers=None, timeout=None):
         assert url == "http://localhost:11434/v1/models"
@@ -258,7 +264,7 @@ def test_settings_openai_compatible_fetch_save_test_remove(
         },
     )
     assert fetch_resp.status_code == 200
-    fetch_data = fetch_resp.get_json()
+    fetch_data = fetch_resp.json()
     assert fetch_data["ok"] is True
     assert [m["id"] for m in fetch_data["models"]] == ["llama3.2", "qwen2.5:14b"]
 
@@ -273,11 +279,11 @@ def test_settings_openai_compatible_fetch_save_test_remove(
         },
     )
     assert save_resp.status_code == 200
-    save_data = save_resp.get_json()
+    save_data = save_resp.json()
     assert save_data["status"] == "success"
     assert save_data["model"] == "llama3.2"
 
-    db.session.refresh(user)
+    db.refresh(user)
     assert user.note_ai_provider == "openai_compatible"
     assert user.note_oai_base_url == "http://localhost:11434/v1"
     assert user.note_ai_model == "llama3.2"
@@ -292,14 +298,14 @@ def test_settings_openai_compatible_fetch_save_test_remove(
         json={"role": "note", "provider": "openai_compatible"},
     )
     assert test_resp.status_code == 200
-    assert test_resp.get_json()["status"] == "success"
+    assert test_resp.json()["status"] == "success"
 
     remove_resp = logged_in_client.post(
         "/settings/remove-ai-role",
         json={"role": "note"},
     )
     assert remove_resp.status_code == 200
-    db.session.refresh(user)
+    db.refresh(user)
     assert user.note_oai_base_url is None
     assert user.note_ai_model is None
     assert user.note_oai_key_encrypted is None
@@ -308,9 +314,9 @@ def test_settings_openai_compatible_fetch_save_test_remove(
 def test_settings_ai_response_timeout_save_and_validation(logged_in_client, db, user):
     page_resp = logged_in_client.get("/settings/")
     assert page_resp.status_code == 200
-    assert b'id="ai-request-timeout"' in page_resp.data
-    assert b'id="ai-context-window"' in page_resp.data
-    assert b"window.NVLEARN_AI_TIMEOUT_SECONDS" in page_resp.data
+    assert b'id="ai-request-timeout"' in page_resp.content
+    assert b'id="ai-context-window"' in page_resp.content
+    assert b"window.NVLEARN_AI_TIMEOUT_SECONDS" in page_resp.content
 
     bad_resp = logged_in_client.post(
         "/settings/save-ai-preferences",
@@ -347,16 +353,16 @@ def test_settings_ai_response_timeout_save_and_validation(logged_in_client, db, 
         },
     )
     assert ok_resp.status_code == 200
-    payload = ok_resp.get_json()
+    payload = ok_resp.json()
     assert payload["ai_request_timeout"] == 300
     assert payload["ai_context_window"] == 16384
-    db.session.refresh(user)
+    db.refresh(user)
     assert user.ai_request_timeout == 300
     assert user.ai_context_window == 16384
 
     chat_resp = logged_in_client.get("/ai-chat")
     assert chat_resp.status_code == 200
-    assert b"window.NVLEARN_AI_TIMEOUT_SECONDS = 300;" in chat_resp.data
+    assert b"window.NVLEARN_AI_TIMEOUT_SECONDS = 300;" in chat_resp.content
 
 
 def test_settings_test_ai_role_gemini_succeeds(logged_in_client, monkeypatch):
@@ -391,7 +397,7 @@ def test_settings_test_ai_role_gemini_succeeds(logged_in_client, monkeypatch):
         },
     )
     assert resp.status_code == 200
-    data = resp.get_json()
+    data = resp.json()
     assert data["status"] == "success"
     assert "gemini-2.5-flash" in data["message"]
 
@@ -415,7 +421,7 @@ def test_settings_endpoints_mask_raw_exceptions(logged_in_client, monkeypatch):
         },
     )
     assert fetch_resp.status_code == 400
-    fetch_data = fetch_resp.get_json()
+    fetch_data = fetch_resp.json()
     assert fetch_data["ok"] is False
     assert "ImportError" not in fetch_data["error"]
     assert "C:\\Users" not in fetch_data["error"]
@@ -435,7 +441,7 @@ def test_settings_endpoints_mask_raw_exceptions(logged_in_client, monkeypatch):
         },
     )
     assert gem_resp.status_code == 400
-    gem_msg = gem_resp.get_json()["message"]
+    gem_msg = gem_resp.json()["message"]
     assert "ImportError" not in gem_msg
     assert "C:\\Users" not in gem_msg
     assert "Connection test failed" in gem_msg
@@ -451,7 +457,7 @@ def test_settings_endpoints_mask_raw_exceptions(logged_in_client, monkeypatch):
         },
     )
     assert cf_resp.status_code == 400
-    cf_msg = cf_resp.get_json()["message"]
+    cf_msg = cf_resp.json()["message"]
     assert "ImportError" not in cf_msg
     assert "C:\\Users" not in cf_msg
     assert "Connection test failed" in cf_msg
@@ -467,14 +473,14 @@ def test_settings_endpoints_mask_raw_exceptions(logged_in_client, monkeypatch):
         },
     )
     assert oai_resp.status_code == 400
-    oai_msg = oai_resp.get_json()["message"]
+    oai_msg = oai_resp.json()["message"]
     assert "ImportError" not in oai_msg
     assert "C:\\Users" not in oai_msg
     assert "Connection test failed" in oai_msg
 
     not_found_api = logged_in_client.get("/api/nonexistent-endpoint")
     assert not_found_api.status_code == 404
-    assert not_found_api.get_json()["error"] is True
+    assert not_found_api.json()["error"] is True
 
 
 # ── Break Reminders ───────────────────────────────────────────────────────────
@@ -482,13 +488,10 @@ def test_settings_endpoints_mask_raw_exceptions(logged_in_client, monkeypatch):
 
 def test_save_break_preferences_requires_login(client):
     resp = client.post("/settings/save-break-preferences", json={})
-    assert resp.status_code == 302
-    assert "/login" in resp.headers["Location"]
+    assert resp.status_code == 401
 
 
-def test_save_break_preferences_persists_and_renders_overlay(logged_in_client, app):
-    from app.models import User
-
+def test_save_break_preferences_persists_and_renders_overlay(logged_in_client, db, user):
     resp = logged_in_client.post(
         "/settings/save-break-preferences",
         json={
@@ -499,7 +502,7 @@ def test_save_break_preferences_persists_and_renders_overlay(logged_in_client, a
         },
     )
     assert resp.status_code == 200
-    payload = resp.get_json()
+    payload = resp.json()
     assert payload == {
         "ok": True,
         "breaks": {
@@ -510,36 +513,35 @@ def test_save_break_preferences_persists_and_renders_overlay(logged_in_client, a
         },
     }
 
-    with app.app_context():
-        user = User.query.filter_by(email="test@example.com").first()
-        assert user.break_enabled is False
-        assert user.break_interval_minutes == 45
-        assert user.break_duration_minutes == 5
-        assert user.break_sound_enabled is False
+    db.refresh(user)
+    assert user.break_enabled is False
+    assert user.break_interval_minutes == 45
+    assert user.break_duration_minutes == 5
+    assert user.break_sound_enabled is False
 
     chat_page = logged_in_client.get("/ai-chat")
     assert chat_page.status_code == 200
-    assert b'id="nvlearn-break-overlay"' in chat_page.data
-    assert b"window.NVLEARN_BREAK_CONFIG" in chat_page.data
-    assert b"/settings/#breaks" in chat_page.data
-    assert b"intervalMinutes: 45" in chat_page.data
+    assert b'id="nvlearn-break-overlay"' in chat_page.content
+    assert b"window.NVLEARN_BREAK_CONFIG" in chat_page.content
+    assert b"/settings/#breaks" in chat_page.content
+    assert b"intervalMinutes: 45" in chat_page.content
 
     settings_page = logged_in_client.get("/settings/")
     assert settings_page.status_code == 200
-    assert b'id="saveBreakPrefsBtn"' in settings_page.data
-    assert b'value="45"' in settings_page.data
-    assert b'value="5"' in settings_page.data
+    assert b'id="saveBreakPrefsBtn"' in settings_page.content
+    assert b'value="45"' in settings_page.content
+    assert b'value="5"' in settings_page.content
 
 
 def test_break_overlay_not_rendered_on_auth_routes(client, logged_in_client):
     anon_login = client.get("/login")
     assert anon_login.status_code == 200
-    assert b"nvlearn-break-overlay" not in anon_login.data
-    assert b"NVLEARN_BREAK_CONFIG" not in anon_login.data
+    assert b"nvlearn-break-overlay" not in anon_login.content
+    assert b"NVLEARN_BREAK_CONFIG" not in anon_login.content
 
     authed_login = logged_in_client.get("/login")
-    assert b"nvlearn-break-overlay" not in authed_login.data
-    assert b"NVLEARN_BREAK_CONFIG" not in authed_login.data
+    assert b"nvlearn-break-overlay" not in authed_login.content
+    assert b"NVLEARN_BREAK_CONFIG" not in authed_login.content
 
 
 def test_save_break_preferences_validation_and_error_masking(logged_in_client, monkeypatch):
@@ -548,7 +550,7 @@ def test_save_break_preferences_validation_and_error_masking(logged_in_client, m
         json={"break_interval_minutes": 3, "break_duration_minutes": 1},
     )
     assert bad_interval.status_code == 400
-    assert bad_interval.get_json()["ok"] is False
+    assert bad_interval.json()["ok"] is False
 
     bad_bool = logged_in_client.post(
         "/settings/save-break-preferences",
@@ -561,20 +563,18 @@ def test_save_break_preferences_validation_and_error_masking(logged_in_client, m
         json={"break_interval_minutes": 25, "break_duration_minutes": 60},
     )
     assert bad_duration.status_code == 400
-    assert bad_duration.get_json()["ok"] is False
+    assert bad_duration.json()["ok"] is False
 
-    from app.settings import routes as settings_routes
-
-    def boom():
+    def boom(self):
         raise RuntimeError("sqlite3.OperationalError: C:\\secret\\notes.db locked")
 
-    monkeypatch.setattr(settings_routes.db.session, "commit", boom)
+    monkeypatch.setattr(Session, "commit", boom)
     db_err = logged_in_client.post(
         "/settings/save-break-preferences",
         json={"break_interval_minutes": 25, "break_duration_minutes": 1},
     )
     assert db_err.status_code == 500
-    err_payload = db_err.get_json()
+    err_payload = db_err.json()
     assert err_payload["ok"] is False
     assert "sqlite3" not in err_payload["error"]
     assert "C:\\secret" not in err_payload["error"]

@@ -123,6 +123,45 @@ async function flash(text = '', category = 'success') {
     setTimeout(() => flashAlert.remove(), 3000);
 }
 
+// Wrap window.fetch to read X-Flash-Messages headers without reloading the page
+(function installFetchFlashInterceptor() {
+    if (typeof window === 'undefined' || typeof window.fetch !== 'function') return;
+    const origFetch = window.fetch.bind(window);
+    window.fetch = async function wrappedFetch(input, init) {
+        const opts = init ? Object.assign({}, init) : {};
+        const reqUrl = typeof input === 'string' ? input : (input && input.url) || '';
+        const isSameOrigin =
+            reqUrl.startsWith('/') ||
+            reqUrl.startsWith(window.location.origin);
+
+        if (isSameOrigin) {
+            const headers = new Headers(opts.headers || (input instanceof Request ? input.headers : undefined));
+            if (!headers.has('X-Requested-With')) {
+                headers.set('X-Requested-With', 'fetch');
+            }
+            opts.headers = headers;
+        }
+
+        const response = await origFetch(input, opts);
+        try {
+            const rawFlashes = response.headers && response.headers.get('X-Flash-Messages');
+            if (rawFlashes) {
+                const items = JSON.parse(rawFlashes);
+                if (Array.isArray(items)) {
+                    items.forEach((pair) => {
+                        if (Array.isArray(pair) && pair.length >= 2) {
+                            flash(pair[1], pair[0]);
+                        }
+                    });
+                }
+            }
+        } catch (err) {
+            // Ignore malformed flash header cleanly
+        }
+        return response;
+    };
+})();
+
 // ── Chat session management ───────────────────────────────────
 
 async function loadSessionList() {

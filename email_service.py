@@ -12,8 +12,6 @@ import smtplib
 import threading
 from email.message import EmailMessage
 
-from flask import has_app_context
-
 logger = logging.getLogger(__name__)
 
 SMTP_SERVER = "smtp.gmail.com"
@@ -22,18 +20,24 @@ SMTP_PORT = 587
 
 def get_smtp_credentials() -> tuple[str | None, str | None]:
     """Resolve (smtp_email, smtp_app_password) from SystemConfig or environment variables."""
-    if has_app_context():
-        try:
-            from app.models import SystemConfig
-            from app.settings.crypto import decrypt_secret
+    from app.core.database import SessionLocal, get_active_db
+    from app.models import SystemConfig
+    from app.settings.crypto import decrypt_secret
 
-            cfg = SystemConfig.get_config()
-            if cfg.smtp_email and cfg.smtp_app_password_encrypted:
-                decrypted = decrypt_secret(cfg.smtp_app_password_encrypted)
-                if decrypted:
-                    return cfg.smtp_email, decrypted
-        except Exception as e:
-            logger.warning("[get_smtp_credentials] Could not read SystemConfig: %s", e)
+    active_db = get_active_db()
+    owns_session = active_db is None
+    db = SessionLocal() if owns_session else active_db
+    try:
+        cfg = SystemConfig.get_config(db)
+        if cfg.smtp_email and cfg.smtp_app_password_encrypted:
+            decrypted = decrypt_secret(cfg.smtp_app_password_encrypted)
+            if decrypted:
+                return cfg.smtp_email, decrypted
+    except Exception as e:
+        logger.warning("[get_smtp_credentials] Could not read SystemConfig: %s", e)
+    finally:
+        if owns_session:
+            db.close()
 
     return os.getenv("EMAIL"), os.getenv("APP_PASSWORD")
 
