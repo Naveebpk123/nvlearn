@@ -579,3 +579,195 @@ def test_save_break_preferences_validation_and_error_masking(logged_in_client, m
     assert "sqlite3" not in err_payload["error"]
     assert "C:\\secret" not in err_payload["error"]
     assert "Could not save break settings" in err_payload["error"]
+
+
+# ── Per-action timeout, NDJSON progress, and cancellation ─────────────────────
+
+
+def test_ai_response_ndjson_per_action_progress_and_reset(
+    logged_in_client, db, user, monkeypatch
+):
+    import json
+    import time
+    from app.models import Flashcard
+
+    monkeypatch.setattr(ai_routes, "upsert_note_vector", lambda note: None)
+    monkeypatch.setattr(
+        ai_routes,
+        "ask_intent_router",
+        lambda *args, **kwargs: {
+            "action": ["create_note", "create_flashcards"],
+            "content": ["Topic A", "Topic A"],
+        },
+    )
+
+    def fake_ask_gemini(*, action, **kwargs):
+        time.sleep(0.05)
+        if action == "create_note":
+            return json.dumps(
+                {
+                    "title": "Per Action Note",
+                    "content": "# Per Action Note",
+                    "meta_data": {"tags": ["ai"], "summary": "ok"},
+                }
+            )
+        if action == "create_flashcards":
+            return ["Topic A", {"front": "Q1", "back": "A1"}]
+        if action == "summarize":
+            return "Created your note and flashcards."
+        return "ok"
+
+    monkeypatch.setattr(ai_routes, "ask_gemini", fake_ask_gemini)
+
+    res = logged_in_client.post(
+        "/ai-response",
+        headers={
+            "Accept": "application/x-ndjson",
+            "X-AI-Request-Id": "req-ndjson-1",
+        },
+        json={"contents": [{"role": "user", "contents": "Make note and cards"}]},
+    )
+    assert res.status_code == 200
+    assert "application/x-ndjson" in res.headers["content-type"]
+
+    events = [json.loads(line) for line in res.text.strip().splitlines() if line.strip()]
+    started = [e["action"] for e in events if e.get("type") == "action_start"]
+    assert "intent_router" in started
+    assert "create_note" in started
+    assert "create_flashcards" in started
+    assert events[-1]["type"] == "result"
+    assert events[-1]["payload"]["flashcard_id"] is not None
+
+    notes = db.scalars(select(Note).where(Note.user_id == user.id)).all()
+    cards = db.scalars(select(Flashcard).where(Flashcard.user_id == user.id)).all()
+    assert len(notes) == 1
+    assert len(cards) == 1
+
+
+def test_ai_response_timeout_does_not_save_note(
+    logged_in_client, db, user, monkeypatch
+):
+    import json
+
+    monkeypatch.setattr(
+        ai_routes,
+        "ask_intent_router",
+        lambda *args, **kwargs: {"action": ["create_note"], "content": ["Slow Topic"]},
+    )
+    monkeypatch.setattr(
+        ai_routes,
+        "ask_gemini",
+        lambda **kwargs: {"error": True, "type": "timeout", "msg": "timed out"},
+    )
+
+    res = logged_in_client.post(
+        "/ai-response",
+        headers={"Accept": "application/x-ndjson", "X-AI-Request-Id": "req-timeout-1"},
+        json={"contents": [{"role": "user", "contents": "Create a note"}]},
+    )
+    assert res.status_code == 200
+    events = [json.loads(line) for line in res.text.strip().splitlines() if line.strip()]
+    err_evt = next(e for e in events if e.get("type") == "error")
+    assert err_evt["status"] == 504
+    assert err_evt["saved"] is False
+    assert "Nothing was saved" in err_evt["message"]
+
+    notes = db.scalars(select(Note).where(Note.user_id == user.id)).all()
+    assert len(notes) == 0
+
+
+def test_ai_cancel_is_user_scoped_and_prevents_commit(
+    app, logged_in_client, db, user, other_user, monkeypatch
+):
+    import json
+    from fastapi.testclient import TestClient
+    from app.core.ai_cancel import register_request, unregister_request
+    from tests.conftest import set_client_session
+
+    # 1. Cross-user cancel attempt must NOT cancel primary user's request
+    ev = register_request(user.id, "req-owned-by-user")
+    try:
+        with TestClient(app, follow_redirects=False) as other_client:
+            set_client_session(other_client, {"user_id": other_user.id})
+            cancel_res = other_client.post(
+                "/ai/cancel", json={"request_id": "req-owned-by-user"}
+            )
+            assert cancel_res.status_code == 200
+            assert ev.is_set() is False
+    finally:
+        unregister_request(user.id, "req-owned-by-user")
+
+    # 2. Owner cancel during AI generation prevents DB commit
+    def fake_create_note(*, action, **kwargs):
+        logged_in_client.post("/ai/cancel", json={"request_id": "req-cancel-self"})
+        return json.dumps(
+            {
+                "title": "Should Not Save",
+                "content": "# Ghost",
+                "meta_data": {},
+            }
+        )
+
+    monkeypatch.setattr(
+        ai_routes,
+        "ask_intent_router",
+        lambda *args, **kwargs: {"action": ["create_note"], "content": ["Ghost"]},
+    )
+    monkeypatch.setattr(ai_routes, "ask_gemini", fake_create_note)
+
+    res = logged_in_client.post(
+        "/ai-response",
+        headers={"Accept": "application/x-ndjson", "X-AI-Request-Id": "req-cancel-self"},
+        json={"contents": [{"role": "user", "contents": "Make ghost note"}]},
+    )
+    events = [json.loads(line) for line in res.text.strip().splitlines() if line.strip()]
+    assert any(e.get("type") == "error" and e.get("saved") is False for e in events)
+    assert len(db.scalars(select(Note).where(Note.user_id == user.id)).all()) == 0
+
+
+def test_ai_response_partial_completion_keeps_first_and_skips_timed_out(
+    logged_in_client, db, user, monkeypatch
+):
+    import json
+    from app.models import Flashcard
+
+    monkeypatch.setattr(ai_routes, "upsert_note_vector", lambda note: None)
+    monkeypatch.setattr(
+        ai_routes,
+        "ask_intent_router",
+        lambda *args, **kwargs: {
+            "action": ["create_note", "create_flashcards"],
+            "content": ["Saved Topic", "Timed Out Deck"],
+        },
+    )
+
+    def fake_ask_gemini(*, action, **kwargs):
+        if action == "create_note":
+            return json.dumps(
+                {
+                    "title": "Saved First Note",
+                    "content": "# Saved First Note",
+                    "meta_data": {"tags": ["ok"], "summary": "ok"},
+                }
+            )
+        return {"error": True, "type": "timeout", "msg": "timed out"}
+
+    monkeypatch.setattr(ai_routes, "ask_gemini", fake_ask_gemini)
+
+    res = logged_in_client.post(
+        "/ai-response",
+        headers={"Accept": "application/x-ndjson", "X-AI-Request-Id": "req-partial-1"},
+        json={"contents": [{"role": "user", "contents": "Note and cards"}]},
+    )
+    events = [json.loads(line) for line in res.text.strip().splitlines() if line.strip()]
+    err_evt = next(e for e in events if e.get("type") == "error")
+    assert err_evt["status"] == 504
+    assert err_evt["saved"] is False
+    assert err_evt["completed_actions"] == ["create_note"]
+    assert len(err_evt["created_ids"]["note_ids"]) == 1
+
+    notes = db.scalars(select(Note).where(Note.user_id == user.id)).all()
+    cards = db.scalars(select(Flashcard).where(Flashcard.user_id == user.id)).all()
+    assert len(notes) == 1
+    assert notes[0].title == "Saved First Note"
+    assert len(cards) == 0

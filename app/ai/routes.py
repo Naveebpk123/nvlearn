@@ -3,27 +3,35 @@
 import asyncio
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+import json
 import logging
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ai_service import (
+    AITimeoutError,
     MissingAPIKeyError,
+    _get_user_ai_timeout,
+    ai_error,
     ask_gemini,
+    ask_intent_router,
     build_ai_instructions,
     is_ai_error,
+    parse_json_object,
     user_has_role_configured,
 )
 from utils import get_welcome_message, md_to_html
 from vector_store import upsert_note_vector
 
 from ..config import Config
+from ..core.ai_cancel import cancel_request, register_request, unregister_request
 from ..core.auth import require_user
-from ..core.database import get_db
+from ..core.context import current_db_var, current_user_var
+from ..core.database import SessionLocal, get_db
 from ..core.templates import render_template
 from ..jobs import run_post_save_note_tasks
 from ..models import ChatMessage, ChatSession, Flashcard, Note, Quiz, User
@@ -42,6 +50,96 @@ from ..services.note_service import (
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+_DEFAULT_BUILD_AI_INSTRUCTIONS = build_ai_instructions
+
+_ACTION_LABELS = {
+    "intent_router": "Understanding your request...",
+    "chat": "Writing reply...",
+    "create_note": "Creating note...",
+    "edit_note": "Updating note...",
+    "get_note": "Searching notes...",
+    "note_action": "Summarizing notes...",
+    "create_flashcards": "Generating flashcards...",
+    "create_quiz": "Generating quiz...",
+    "summarize": "Summarizing results...",
+    "rename_chat": "Naming conversation...",
+}
+
+_FRIENDLY_ACTION_NAMES = {
+    "intent_router": "Understanding your request",
+    "chat": "Reply generation",
+    "create_note": "Note creation",
+    "edit_note": "Note update",
+    "get_note": "Note search",
+    "note_action": "Note summary",
+    "create_flashcards": "Flashcard generation",
+    "create_quiz": "Quiz generation",
+    "summarize": "Response summary",
+    "rename_chat": "Chat naming",
+}
+
+
+def _ndjson_line(obj: dict) -> str:
+    return json.dumps(obj) + "\n"
+
+
+def _build_timeout_message(
+    step_key: str,
+    timeout_s: int,
+    completed_descriptions: list[str],
+) -> str:
+    friendly = _FRIENDLY_ACTION_NAMES.get(step_key, "AI request")
+    if not completed_descriptions:
+        return (
+            f"{friendly} timed out (over {timeout_s}s). "
+            "Nothing was saved — please try again or increase AI Response Timeout in Settings."
+        )
+    return (
+        f"Already saved: {', '.join(completed_descriptions)}. "
+        f"{friendly} timed out (over {timeout_s}s) and was not created — "
+        "please retry just that part or increase AI Response Timeout in Settings."
+    )
+
+
+def _instructions_from_router_json(response_json: dict) -> list[dict]:
+    """Convert raw intent-router JSON into action stubs without executing create_note yet."""
+    instructions: list[dict] = []
+    actions = response_json.get("action") or []
+    contents = response_json.get("content") or []
+    for i, action in enumerate(actions):
+        val = contents[i] if i < len(contents) else ""
+        if action == "chat":
+            instructions.append({"action": "chat", "content": md_to_html(val)})
+        elif action == "create_note":
+            instructions.append(
+                {"action": "create_note", "content": val, "_needs_generation": True}
+            )
+        elif action in {
+            "get_note",
+            "note_action",
+            "create_flashcards",
+            "create_quiz",
+            "rename_chat",
+        }:
+            instructions.append({"action": action, "content": val})
+    return instructions
+
+
+@router.post("/ai/cancel", name="ai_cancel")
+async def ai_cancel(
+    request: Request,
+    current_user: User = Depends(require_user),
+):
+    """Cancel an in-flight AI request owned by current_user."""
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            body = {}
+    except Exception:
+        body = {}
+    request_id = body.get("request_id") or request.headers.get("X-AI-Request-Id") or ""
+    cancel_request(current_user.id, request_id)
+    return JSONResponse({"ok": True})
 
 
 @router.get("/ai-chat", response_class=HTMLResponse, name="ai_chat")
@@ -75,8 +173,7 @@ async def ai_response(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_user),
 ):
-    """Orchestrate AI intent routing and actions off the event loop, returning chat JSON."""
-    username = current_user.name
+    """Orchestrate AI intent routing and actions off the event loop, returning JSON or NDJSON."""
     try:
         data = await request.json()
         if not isinstance(data, dict):
@@ -86,6 +183,8 @@ async def ai_response(
 
     incoming_session_id = data.get("session_id")
     message = data.get("contents") or []
+    request_id = data.get("request_id") or request.headers.get("X-AI-Request-Id") or ""
+    wants_ndjson = "application/x-ndjson" in (request.headers.get("accept") or "").lower()
 
     if incoming_session_id:
         chat_session = db.get(ChatSession, incoming_session_id)
@@ -113,7 +212,182 @@ async def ai_response(
         cooldown_until and datetime.now(timezone.utc).timestamp() < cooldown_until
     )
 
+    session_factory = getattr(request.app.state, "session_factory", None) or SessionLocal
+    user_id = current_user.id
+
+    if wants_ndjson:
+        cancel_event = register_request(user_id, request_id)
+
+        async def _ndjson_stream():
+            stream_db = session_factory()
+            db_token = current_db_var.set(stream_db)
+            user_token = current_user_var.set(None)
+            try:
+                stream_user = stream_db.get(User, user_id)
+                if stream_user is None:
+                    yield _ndjson_line(
+                        {
+                            "type": "error",
+                            "status": 401,
+                            "saved": False,
+                            "completed_actions": [],
+                            "created_ids": {},
+                            "message": "Authentication required.",
+                        }
+                    )
+                    return
+                current_user_var.set(stream_user)
+                async for event in _run_ai_pipeline(
+                    incoming_session_id=incoming_session_id,
+                    message=message,
+                    is_on_cooldown=is_on_cooldown,
+                    request=request,
+                    db=stream_db,
+                    current_user=stream_user,
+                    background_tasks=background_tasks,
+                    cancel_event=cancel_event,
+                    session_factory=session_factory,
+                ):
+                    yield _ndjson_line(event)
+            except MissingAPIKeyError as e:
+                stream_db.rollback()
+                yield _ndjson_line(
+                    {
+                        "type": "error",
+                        "status": 400,
+                        "saved": False,
+                        "completed_actions": [],
+                        "created_ids": {},
+                        "redirect": "/settings#ai",
+                        "message": str(e),
+                    }
+                )
+            except Exception as e:
+                stream_db.rollback()
+                logger.exception("[ai_response/stream] Unexpected error: %s", e)
+                yield _ndjson_line(
+                    {
+                        "type": "error",
+                        "status": 500,
+                        "saved": False,
+                        "completed_actions": [],
+                        "created_ids": {},
+                        "message": "Something went wrong while processing your request. Please try again.",
+                    }
+                )
+            finally:
+                unregister_request(user_id, request_id)
+                current_user_var.reset(user_token)
+                current_db_var.reset(db_token)
+                stream_db.close()
+
+        return StreamingResponse(
+            _ndjson_stream(),
+            media_type="application/x-ndjson",
+            background=background_tasks,
+        )
+
+    cancel_event = register_request(user_id, request_id)
     try:
+        final_payload = None
+        error_event = None
+        async for event in _run_ai_pipeline(
+            incoming_session_id=incoming_session_id,
+            message=message,
+            is_on_cooldown=is_on_cooldown,
+            request=request,
+            db=db,
+            current_user=current_user,
+            background_tasks=background_tasks,
+            cancel_event=cancel_event,
+            session_factory=session_factory,
+        ):
+            if event.get("type") == "result":
+                final_payload = event["payload"]
+            elif event.get("type") == "error":
+                error_event = event
+
+        if error_event is not None:
+            status_code = int(error_event.get("status") or 500)
+            return JSONResponse(
+                {
+                    "status": "error",
+                    "error": True,
+                    "type": "timeout" if status_code == 504 else "cancelled",
+                    "saved": False,
+                    "completed_actions": error_event.get("completed_actions", []),
+                    "created_ids": error_event.get("created_ids", {}),
+                    "message": error_event.get("message", "Request failed."),
+                    "chat": error_event.get("message", "Request failed."),
+                },
+                status_code=status_code,
+            )
+
+        return JSONResponse(final_payload or {})
+    except MissingAPIKeyError as e:
+        db.rollback()
+        return JSONResponse(
+            {"status": "error", "message": str(e), "redirect": "/settings#ai"},
+            status_code=400,
+        )
+    finally:
+        unregister_request(user_id, request_id)
+
+
+async def _run_ai_pipeline(
+    *,
+    incoming_session_id,
+    message,
+    is_on_cooldown: bool,
+    request: Request,
+    db: Session,
+    current_user: User,
+    background_tasks: BackgroundTasks,
+    cancel_event,
+    session_factory,
+):
+    username = current_user.name
+    timeout_s = _get_user_ai_timeout(current_user)
+    completed_actions: list[str] = []
+    completed_descriptions: list[str] = []
+    created_ids: dict = {}
+
+    async def _is_aborted() -> bool:
+        return cancel_event.is_set() or await request.is_disconnected()
+
+    def _abort_event(step_key: str, *, timed_out: bool = False, message: str | None = None):
+        db.rollback()
+        if timed_out:
+            return {
+                "type": "error",
+                "status": 504,
+                "action": step_key,
+                "saved": False,
+                "completed_actions": list(completed_actions),
+                "created_ids": dict(created_ids),
+                "message": message or _build_timeout_message(step_key, timeout_s, completed_descriptions),
+            }
+        return {
+            "type": "error",
+            "status": 499,
+            "action": step_key,
+            "saved": False,
+            "completed_actions": list(completed_actions),
+            "created_ids": dict(created_ids),
+            "message": message or "Request was cancelled. Nothing further was saved.",
+        }
+
+    if await _is_aborted():
+        yield _abort_event("intent_router")
+        return
+
+    yield {
+        "type": "action_start",
+        "action": "intent_router",
+        "label": _ACTION_LABELS["intent_router"],
+    }
+
+    if build_ai_instructions is not _DEFAULT_BUILD_AI_INSTRUCTIONS:
         all_instructions = await asyncio.to_thread(
             build_ai_instructions,
             contents=message,
@@ -123,39 +397,28 @@ async def ai_response(
             custom_instructions=current_user.custom_ai_instructions,
             user=current_user,
         )
-    except MissingAPIKeyError as e:
-        return JSONResponse(
-            {"status": "error", "message": str(e), "redirect": "/settings#ai"},
-            status_code=400,
+    else:
+        router_json = await asyncio.to_thread(
+            ask_intent_router,
+            message,
+            username,
+            chat_only=is_on_cooldown,
+            new_session=(incoming_session_id is None),
+            custom_instructions=current_user.custom_ai_instructions,
+            user=current_user,
         )
+        if is_ai_error(router_json):
+            if router_json.get("type") == "timeout":
+                yield _abort_event("intent_router", timed_out=True)
+                return
+            all_instructions = [{"action": "error", "content": router_json}]
+        else:
+            all_instructions = _instructions_from_router_json(router_json)
 
-    try:
-        return await _execute_ai_instructions(
-            all_instructions=all_instructions,
-            incoming_session_id=incoming_session_id,
-            message=message,
-            request=request,
-            db=db,
-            current_user=current_user,
-            background_tasks=background_tasks,
-        )
-    except MissingAPIKeyError as e:
-        return JSONResponse(
-            {"status": "error", "message": str(e), "redirect": "/settings#ai"},
-            status_code=400,
-        )
+    if await _is_aborted():
+        yield _abort_event("intent_router")
+        return
 
-
-async def _execute_ai_instructions(
-    *,
-    all_instructions,
-    incoming_session_id,
-    message,
-    request: Request,
-    db: Session,
-    current_user: User,
-    background_tasks: BackgroundTasks,
-):
     logger.info(
         "[ai_response] Instructions built for user_id=%s: %s",
         current_user.id,
@@ -171,7 +434,6 @@ async def _execute_ai_instructions(
     all_errors = []
     hit_rate_limit = False
     mermaid_notes = []
-    session_factory = getattr(request.app.state, "session_factory", None)
 
     for instruction in all_instructions:
         action = instruction["action"]
@@ -179,6 +441,9 @@ async def _execute_ai_instructions(
 
         if action == "error":
             if isinstance(ai_reply, dict):
+                if ai_reply.get("type") == "timeout":
+                    yield _abort_event("intent_router", timed_out=True)
+                    return
                 logger.error(
                     "[ai_response] AI error (type=%s): %s",
                     ai_reply.get("type"),
@@ -198,24 +463,77 @@ async def _execute_ai_instructions(
                 all_errors.append(
                     "NVLearn AI encountered an unexpected error. Please try again later."
                 )
+            continue
 
-        elif action == "chat":
+        if await _is_aborted():
+            yield _abort_event(action)
+            return
+
+        yield {
+            "type": "action_start",
+            "action": action,
+            "label": _ACTION_LABELS.get(action, "Working..."),
+        }
+
+        if action == "chat":
             chat = ai_reply
+            yield {"type": "action_done", "action": action}
 
         elif action == "rename_chat":
             generated_title = instruction["content"]
+            yield {"type": "action_done", "action": action}
 
         elif action == "create_note":
+            note_payload = ai_reply
+            if instruction.get("_needs_generation"):
+                gemini_response = await asyncio.to_thread(
+                    ask_gemini,
+                    question=f"Create note on:{ai_reply}",
+                    action="create_note",
+                    user=current_user,
+                    role="note",
+                )
+                if is_ai_error(gemini_response):
+                    if gemini_response.get("type") == "timeout":
+                        yield _abort_event("create_note", timed_out=True)
+                        return
+                    if gemini_response.get("type") == "rate_limit":
+                        hit_rate_limit = True
+                    all_errors.append(
+                        gemini_response.get("msg", "Note creation failed. Please try again.")
+                    )
+                    continue
+                parsed_note = parse_json_object(
+                    gemini_response, "Note creation failed. Please try again."
+                )
+                if is_ai_error(parsed_note):
+                    all_errors.append(
+                        parsed_note.get("msg", "Note creation failed. Please try again.")
+                    )
+                    continue
+                required_fields = {"title", "content", "meta_data"}
+                if not required_fields.issubset(parsed_note) or not isinstance(
+                    parsed_note.get("meta_data"), dict
+                ):
+                    all_errors.append("Note creation failed. Please try again.")
+                    continue
+                parsed_note["html_content"] = md_to_html(parsed_note["content"])
+                note_payload = parsed_note
+
+            if await _is_aborted():
+                yield _abort_event("create_note")
+                return
+
             try:
-                has_mermaid = check_mermaid(ai_reply["content"])
+                has_mermaid = check_mermaid(note_payload["content"])
                 new_note = Note(
-                    title=ai_reply["title"],
-                    md_content=ai_reply["content"],
-                    html_content=ai_reply["html_content"],
+                    title=note_payload["title"],
+                    md_content=note_payload["content"],
+                    html_content=note_payload["html_content"],
                     in_bin=False,
                     mermaid_needs_conversion=has_mermaid,
                     user_id=current_user.id,
-                    meta_data=normalize_metadata(ai_reply.get("meta_data")),
+                    meta_data=normalize_metadata(note_payload.get("meta_data")),
                 )
                 db.add(new_note)
                 db.flush()
@@ -233,7 +551,11 @@ async def _execute_ai_instructions(
                     mermaid_notes.append(
                         {"note_id": new_note.id, "md_content": new_note.md_content}
                     )
-                all_results.append(f"Made new note '{ai_reply['title']}'")
+                completed_actions.append("create_note")
+                completed_descriptions.append(f"note '{note_payload['title']}'")
+                created_ids.setdefault("note_ids", []).append(new_note.id)
+                all_results.append(f"Made new note '{note_payload['title']}'")
+                yield {"type": "action_done", "action": "create_note"}
             except Exception as e:
                 db.rollback()
                 logger.error(
@@ -287,6 +609,7 @@ async def _execute_ai_instructions(
                         vector_msg or f"I could not find your notes about {search_topic}."
                     )
             all_get_notes += note_content_list
+            yield {"type": "action_done", "action": "get_note"}
 
         elif action == "note_action":
             search_topic = extract_topic_for_search(str(ai_reply))
@@ -315,6 +638,9 @@ async def _execute_ai_instructions(
                 accumulated_summary, hit_rl, err_dict = await asyncio.to_thread(
                     summarize_notes_in_batches, batches
                 )
+                if err_dict and err_dict.get("type") == "timeout":
+                    yield _abort_event("note_action", timed_out=True)
+                    return
                 if accumulated_summary:
                     note_action_html_content += md_to_html(accumulated_summary) + "\n"
                 if hit_rl:
@@ -347,6 +673,9 @@ async def _execute_ai_instructions(
                     user=current_user,
                 )
                 if is_ai_error(gemini_result):
+                    if gemini_result.get("type") == "timeout":
+                        yield _abort_event("note_action", timed_out=True)
+                        return
                     logger.error(
                         "[ai_response/note_action] AI error (type=%s): %s",
                         gemini_result.get("type"),
@@ -363,6 +692,7 @@ async def _execute_ai_instructions(
                 else:
                     response_html, _ = gemini_result
                     note_action_html_content += response_html + "\n"
+            yield {"type": "action_done", "action": "note_action"}
 
         elif action == "edit_note":
             search_topic = extract_topic_for_search(str(ai_reply))
@@ -402,6 +732,9 @@ async def _execute_ai_instructions(
                 user=current_user,
             )
             if is_ai_error(edited_note):
+                if edited_note.get("type") == "timeout":
+                    yield _abort_event("edit_note", timed_out=True)
+                    return
                 logger.error(
                     "[ai_response/edit_note] AI error (type=%s): %s",
                     edited_note.get("type"),
@@ -416,6 +749,9 @@ async def _execute_ai_instructions(
                 if edited_note.get("type") == "rate_limit":
                     hit_rate_limit = True
             else:
+                if await _is_aborted():
+                    yield _abort_event("edit_note")
+                    return
                 try:
                     has_mermaid = check_mermaid(edited_note)
                     matched_note.md_content = edited_note
@@ -437,6 +773,10 @@ async def _execute_ai_instructions(
                                 "md_content": matched_note.md_content,
                             }
                         )
+                    completed_actions.append("edit_note")
+                    completed_descriptions.append(f"updated note '{matched_note.title}'")
+                    created_ids.setdefault("edited_note_ids", []).append(matched_note.id)
+                    yield {"type": "action_done", "action": "edit_note"}
                 except SQLAlchemyError as e:
                     db.rollback()
                     logger.error(
@@ -470,6 +810,9 @@ async def _execute_ai_instructions(
                     accumulated_summary, hit_rl, err_dict = await asyncio.to_thread(
                         summarize_notes_in_batches, batches
                     )
+                    if err_dict and err_dict.get("type") == "timeout":
+                        yield _abort_event("create_flashcards", timed_out=True)
+                        return
                     if hit_rl or err_dict or not accumulated_summary:
                         if hit_rl:
                             hit_rate_limit = True
@@ -495,6 +838,9 @@ async def _execute_ai_instructions(
                 count=current_user.default_practice_count or 10,
             )
             if is_ai_error(gemini_result):
+                if gemini_result.get("type") == "timeout":
+                    yield _abort_event("create_flashcards", timed_out=True)
+                    return
                 logger.error(
                     "[ai_response/create_flashcards] AI flashcard generation failed (type=%s): %s",
                     gemini_result.get("type"),
@@ -509,11 +855,18 @@ async def _execute_ai_instructions(
                 if gemini_result.get("type") == "rate_limit":
                     hit_rate_limit = True
             else:
+                if await _is_aborted():
+                    yield _abort_event("create_flashcards")
+                    return
                 flashcard = Flashcard(card_data=gemini_result, user_id=current_user.id)
                 db.add(flashcard)
                 db.commit()
                 flashcard_id = flashcard.id
+                completed_actions.append("create_flashcards")
+                completed_descriptions.append("flashcard set")
+                created_ids["flashcard_id"] = flashcard.id
                 all_results.append(f"Created flashcards on topic: {ai_reply}")
+                yield {"type": "action_done", "action": "create_flashcards"}
 
         elif action == "create_quiz":
             search_topic = extract_topic_for_search(str(ai_reply))
@@ -540,6 +893,9 @@ async def _execute_ai_instructions(
                     accumulated_summary, hit_rl, err_dict = await asyncio.to_thread(
                         summarize_notes_in_batches, batches
                     )
+                    if err_dict and err_dict.get("type") == "timeout":
+                        yield _abort_event("create_quiz", timed_out=True)
+                        return
                     if hit_rl or err_dict or not accumulated_summary:
                         if hit_rl:
                             hit_rate_limit = True
@@ -565,6 +921,9 @@ async def _execute_ai_instructions(
                 count=current_user.default_practice_count or 10,
             )
             if is_ai_error(gemini_result):
+                if gemini_result.get("type") == "timeout":
+                    yield _abort_event("create_quiz", timed_out=True)
+                    return
                 logger.error(
                     "[ai_response/create_quiz] AI quiz generation failed (type=%s): %s",
                     gemini_result.get("type"),
@@ -579,6 +938,9 @@ async def _execute_ai_instructions(
                 if gemini_result.get("type") == "rate_limit":
                     hit_rate_limit = True
             else:
+                if await _is_aborted():
+                    yield _abort_event("create_quiz")
+                    return
                 if collected_tags:
                     tag_counts = Counter(collected_tags)
                     quiz_tags = [tag for tag, _ in tag_counts.most_common(5)]
@@ -591,7 +953,11 @@ async def _execute_ai_instructions(
                 db.add(quiz_obj)
                 db.commit()
                 quiz_id = quiz_obj.id
+                completed_actions.append("create_quiz")
+                completed_descriptions.append("quiz")
+                created_ids["quiz_id"] = quiz_obj.id
                 all_results.append(f"Created quiz on topic: {ai_reply}")
+                yield {"type": "action_done", "action": "create_quiz"}
 
     if hit_rate_limit:
         request.session["note_action_cooldown_until"] = (
@@ -605,6 +971,10 @@ async def _execute_ai_instructions(
     final_result = {"results": all_results, "errors": all_errors, "chat": chat}
     errors = len(all_errors)
     results = len(all_results)
+
+    if await _is_aborted():
+        yield _abort_event("summarize")
+        return
 
     persisted_session_id = incoming_session_id
     try:
@@ -659,58 +1029,73 @@ async def _execute_ai_instructions(
         and note_action_html_content
         and all_get_notes == ""
     ):
-        return JSONResponse(
-            {
+        yield {
+            "type": "result",
+            "payload": {
                 "note_action": note_action_html_content,
                 "flashcard_id": flashcard_id,
                 "quiz_id": quiz_id,
                 "mermaid_notes": mermaid_notes,
                 "session_id": persisted_session_id,
-            }
-        )
+            },
+        }
+        return
 
     if results <= 1 and errors <= 1 and not chat and not note_action_html_content:
         if results == 1 and errors == 0 and all_get_notes == "":
-            return JSONResponse(
-                {
+            yield {
+                "type": "result",
+                "payload": {
                     "chat": all_results[0],
                     "flashcard_id": flashcard_id,
                     "quiz_id": quiz_id,
                     "mermaid_notes": mermaid_notes,
                     "session_id": persisted_session_id,
-                }
-            )
+                },
+            }
+            return
         elif results == 0 and errors == 1 and all_get_notes == "":
-            return JSONResponse(
-                {
+            yield {
+                "type": "result",
+                "payload": {
                     "chat": all_errors[0],
                     "flashcard_id": flashcard_id,
                     "quiz_id": quiz_id,
                     "mermaid_notes": mermaid_notes,
                     "session_id": persisted_session_id,
-                }
-            )
+                },
+            }
+            return
         elif results == 0 and errors == 0 and all_get_notes != "":
-            return JSONResponse(
-                {
+            yield {
+                "type": "result",
+                "payload": {
                     "chat": all_get_notes,
                     "flashcard_id": flashcard_id,
                     "quiz_id": quiz_id,
                     "mermaid_notes": mermaid_notes,
                     "session_id": persisted_session_id,
-                }
-            )
+                },
+            }
+            return
     if results == 0 and errors == 0 and chat:
-        return JSONResponse(
-            {
+        yield {
+            "type": "result",
+            "payload": {
                 "chat": chat,
                 "flashcard_id": flashcard_id,
                 "quiz_id": quiz_id,
                 "mermaid_notes": mermaid_notes,
                 "session_id": persisted_session_id,
-            }
-        )
+            },
+        }
+        return
 
+    yield {
+        "type": "action_start",
+        "action": "summarize",
+        "label": _ACTION_LABELS["summarize"],
+    }
     try:
         final_summary = await asyncio.to_thread(
             ask_gemini,
@@ -724,6 +1109,9 @@ async def _execute_ai_instructions(
         else:
             raise
     if is_ai_error(final_summary):
+        if final_summary.get("type") == "timeout":
+            yield _abort_event("summarize", timed_out=True)
+            return
         logger.error(
             "[ai_response] AI summarize failed (type=%s): %s",
             final_summary.get("type"),
@@ -732,8 +1120,9 @@ async def _execute_ai_instructions(
         final_summary = (
             chat or "An error occurred while executing your task. Please try again."
         )
-    return JSONResponse(
-        {
+    yield {
+        "type": "result",
+        "payload": {
             "chat": md_to_html(final_summary),
             "notes": all_get_notes,
             "note_action": note_action_html_content,
@@ -741,5 +1130,5 @@ async def _execute_ai_instructions(
             "quiz_id": quiz_id,
             "mermaid_notes": mermaid_notes,
             "session_id": persisted_session_id,
-        }
-    )
+        },
+    }

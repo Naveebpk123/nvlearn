@@ -18,7 +18,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 import pymupdf
 import pytesseract
 
-from ai_service import ask_gemini, is_ai_error
+from ai_service import AITimeoutError, ask_gemini, is_ai_error
 
 logger = logging.getLogger(__name__)
 
@@ -556,6 +556,9 @@ def _process_image_batch(batch: list[tuple[int, Image.Image, bytes, int]]) -> li
 
     payload = [batch_prompt, *[item[1] for item in batch]]
     result = ask_gemini(question=payload, action="detect_regions")
+
+    if is_ai_error(result) and result.get("type") == "timeout":
+        raise AITimeoutError(result.get("msg") or "AI request timed out")
 
     if is_ai_error(result) or not isinstance(result, list):
         if len(batch) > 1:

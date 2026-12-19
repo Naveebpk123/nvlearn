@@ -96,6 +96,68 @@ function safeUiErrorMessage(raw, fallback = 'Request failed. Please check your c
     return trimmed;
 }
 
+const CLIENT_TIMEOUT_GRACE_MS = 5000;
+
+function createAiRequestId() {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID();
+    }
+    return `${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 10)}`;
+}
+
+function sendAiCancel(requestId) {
+    if (!requestId) return;
+    fetch('/ai/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ request_id: requestId }),
+        keepalive: true,
+    }).catch(() => {});
+}
+
+async function readNdjsonStream(response, onEvent) {
+    if (!response.body || typeof response.body.getReader !== 'function') {
+        const text = await response.text();
+        for (const line of text.split(/\r?\n/)) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            try {
+                onEvent(JSON.parse(trimmed));
+            } catch (e) {
+                // ignore malformed line
+            }
+        }
+        return;
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() || '';
+        for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            try {
+                onEvent(JSON.parse(trimmed));
+            } catch (e) {
+                // ignore malformed line
+            }
+        }
+    }
+    const tail = (buffer + decoder.decode()).trim();
+    if (tail) {
+        try {
+            onEvent(JSON.parse(tail));
+        } catch (e) {
+            // ignore malformed trailing line
+        }
+    }
+}
+
 /**
  * Creates and displays a dynamic floating notification alert.
  * Auto-dismisses after 3 seconds or on close button click.
@@ -1331,13 +1393,60 @@ if (optionUpload && noteFileInput) {
             flash('File uploaded successfully. Please wait while your note is being created and do not close the page.', 'info');
         }
 
+        const aiTimeoutSeconds = Number(window.NVLEARN_AI_TIMEOUT_SECONDS) || 180;
+        const requestId = createAiRequestId();
+        const controller = new AbortController();
+        let timeoutId = null;
+        const resetTimer = () => {
+            if (timeoutId) clearTimeout(timeoutId);
+            timeoutId = setTimeout(
+                () => controller.abort(),
+                (aiTimeoutSeconds * 1000) + CLIENT_TIMEOUT_GRACE_MS
+            );
+        };
+        resetTimer();
+
         try {
             const response = await fetch('/upload_note_file', {
                 method: 'POST',
-                body: formData
+                headers: {
+                    Accept: 'application/x-ndjson',
+                    'X-AI-Request-Id': requestId,
+                },
+                body: formData,
+                signal: controller.signal,
             });
 
-            const data = await response.json().catch(() => ({}));
+            let data = {};
+            let streamError = null;
+            const contentType = (response.headers.get('content-type') || '').toLowerCase();
+            if (contentType.includes('application/x-ndjson')) {
+                await readNdjsonStream(response, (evt) => {
+                    if (evt.type === 'action_start') {
+                        resetTimer();
+                    } else if (evt.type === 'result') {
+                        data = evt.payload || {};
+                    } else if (evt.type === 'error') {
+                        streamError = evt;
+                    }
+                });
+            } else {
+                data = await response.json().catch(() => ({}));
+            }
+            clearTimeout(timeoutId);
+
+            if (streamError) {
+                if (typeof flash === 'function') {
+                    flash(
+                        safeUiErrorMessage(
+                            streamError.message,
+                            'Failed to create note.'
+                        ),
+                        'error'
+                    );
+                }
+                return;
+            }
 
             if (response.ok && data.status === 'success') {
                 const mdContent = data.md_content || '';
@@ -1440,9 +1549,20 @@ if (optionUpload && noteFileInput) {
                 }
             }
         } catch (err) {
-            console.error('File upload error:', err);
-            if (typeof flash === 'function') {
-                flash('An error occurred while uploading the file.', 'error');
+            clearTimeout(timeoutId);
+            if (err && err.name === 'AbortError') {
+                sendAiCancel(requestId);
+                if (typeof flash === 'function') {
+                    flash(
+                        `Upload timed out (over ${aiTimeoutSeconds}s). No note was created — please try again or increase AI Response Timeout in Settings.`,
+                        'error'
+                    );
+                }
+            } else {
+                console.error('File upload error:', err);
+                if (typeof flash === 'function') {
+                    flash('An error occurred while uploading the file.', 'error');
+                }
             }
         } finally {
             noteFileInput.value = '';
@@ -1620,17 +1740,54 @@ if (optionUpload && noteFileInput) {
         });
 
         const aiTimeoutSeconds = Number(window.NVLEARN_AI_TIMEOUT_SECONDS) || 180;
+        const requestId = createAiRequestId();
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), aiTimeoutSeconds * 1000);
+        let timeoutId = null;
+        const resetTimer = () => {
+            if (timeoutId) clearTimeout(timeoutId);
+            timeoutId = setTimeout(
+                () => controller.abort(),
+                (aiTimeoutSeconds * 1000) + CLIENT_TIMEOUT_GRACE_MS
+            );
+        };
+        resetTimer();
 
         try {
             const response = await fetch('/upload_note_file', {
                 method: 'POST',
+                headers: {
+                    Accept: 'application/x-ndjson',
+                    'X-AI-Request-Id': requestId,
+                },
                 body: formData,
                 signal: controller.signal
             });
+
+            let data = {};
+            let streamError = null;
+            const contentType = (response.headers.get('content-type') || '').toLowerCase();
+            if (contentType.includes('application/x-ndjson')) {
+                await readNdjsonStream(response, (evt) => {
+                    if (evt.type === 'action_start') {
+                        resetTimer();
+                    } else if (evt.type === 'result') {
+                        data = evt.payload || {};
+                    } else if (evt.type === 'error') {
+                        streamError = evt;
+                    }
+                });
+            } else {
+                data = await response.json().catch(() => ({}));
+            }
             clearTimeout(timeoutId);
-            const data = await response.json().catch(() => ({}));
+
+            if (streamError) {
+                flash(
+                    safeUiErrorMessage(streamError.message, 'Failed to create note.'),
+                    'error'
+                );
+                return;
+            }
 
             if (response.ok && data.status === 'success') {
                 flash('Note created. Redirecting…', 'success');
@@ -1643,8 +1800,9 @@ if (optionUpload && noteFileInput) {
         } catch (err) {
             clearTimeout(timeoutId);
             if (err.name === 'AbortError') {
+                sendAiCancel(requestId);
                 flash(
-                    `Upload is taking too long (over ${aiTimeoutSeconds}s). The note may still be created — check your notes page in a minute.`,
+                    `Upload timed out (over ${aiTimeoutSeconds}s). No note was created — please try again or increase AI Response Timeout in Settings.`,
                     'error'
                 );
             } else {
@@ -1741,21 +1899,136 @@ chatInput?.addEventListener('keydown', async function (e) {
         }
 
         const aiTimeoutSeconds = Number(window.NVLEARN_AI_TIMEOUT_SECONDS) || 180;
+        const requestId = createAiRequestId();
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), aiTimeoutSeconds * 1000);
+        let timeoutId = null;
+        let timedOutAction = 'AI request';
+        let completedActions = [];
+        const loadingTextEl = chatLoading?.querySelector('span:last-child');
+        if (loadingTextEl) loadingTextEl.textContent = 'Working';
+
+        const resetTimer = () => {
+            if (timeoutId) clearTimeout(timeoutId);
+            timeoutId = setTimeout(
+                () => controller.abort(),
+                (aiTimeoutSeconds * 1000) + CLIENT_TIMEOUT_GRACE_MS
+            );
+        };
+        resetTimer();
+
+        const appendPartialLinks = (container, createdIds) => {
+            if (!createdIds || typeof createdIds !== 'object') return;
+            const actionsRow = document.createElement('div');
+            actionsRow.className = 'ai-bubble-actions';
+            if (Array.isArray(createdIds.note_ids)) {
+                createdIds.note_ids.forEach((nId) => {
+                    const link = document.createElement('a');
+                    link.className = 'button';
+                    link.href = `/edit/${nId}`;
+                    link.textContent = 'View Note';
+                    link.target = '_blank';
+                    actionsRow.appendChild(link);
+                });
+            }
+            if (Array.isArray(createdIds.edited_note_ids)) {
+                createdIds.edited_note_ids.forEach((nId) => {
+                    const link = document.createElement('a');
+                    link.className = 'button';
+                    link.href = `/edit/${nId}`;
+                    link.textContent = 'View Updated Note';
+                    link.target = '_blank';
+                    actionsRow.appendChild(link);
+                });
+            }
+            if (createdIds.flashcard_id) {
+                const link = document.createElement('a');
+                link.className = 'button';
+                link.href = `/flashcards/${createdIds.flashcard_id}`;
+                link.textContent = 'View Flashcards';
+                link.target = '_blank';
+                actionsRow.appendChild(link);
+            }
+            if (createdIds.quiz_id) {
+                const link = document.createElement('a');
+                link.className = 'button';
+                link.href = `/quiz/${createdIds.quiz_id}`;
+                link.textContent = 'View Quiz';
+                link.target = '_blank';
+                actionsRow.appendChild(link);
+            }
+            if (actionsRow.children.length > 0) {
+                container.appendChild(actionsRow);
+            }
+        };
 
         try {
             const response = await fetch('/ai-response', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    Accept: 'application/x-ndjson',
+                    'X-AI-Request-Id': requestId,
+                },
                 body: JSON.stringify({
+                    request_id: requestId,
                     session_id: currentSessionId,
                     contents: [{ role: 'user', contents: inputText }]
                 }),
                 signal: controller.signal
             });
+
+            let aiResponse = {};
+            let streamError = null;
+            const contentType = (response.headers.get('content-type') || '').toLowerCase();
+            if (contentType.includes('application/x-ndjson')) {
+                await readNdjsonStream(response, (evt) => {
+                    if (evt.type === 'action_start') {
+                        timedOutAction = evt.label ? evt.label.replace(/\.\.\.$/, '') : (evt.action || 'AI request');
+                        if (loadingTextEl && evt.label) {
+                            loadingTextEl.textContent = evt.label;
+                        }
+                        resetTimer();
+                    } else if (evt.type === 'action_done') {
+                        if (evt.action) completedActions.push(evt.action);
+                    } else if (evt.type === 'result') {
+                        aiResponse = evt.payload || {};
+                    } else if (evt.type === 'error') {
+                        streamError = evt;
+                    }
+                });
+            } else {
+                aiResponse = await response.json().catch(() => ({}));
+            }
             clearTimeout(timeoutId);
-            const aiResponse = await response.json().catch(() => ({}));
+
+            if (streamError) {
+                const errorBubble = document.createElement('div');
+                errorBubble.classList.add('ai-bubble');
+                const p = document.createElement('p');
+                p.textContent = safeUiErrorMessage(
+                    streamError.message,
+                    'The timed-out action was not saved. Please try again.'
+                );
+                errorBubble.appendChild(p);
+                appendPartialLinks(errorBubble, streamError.created_ids);
+                const priorSaved = Array.isArray(streamError.completed_actions) && streamError.completed_actions.length > 0;
+                if (!priorSaved) {
+                    const retryBtn = document.createElement('button');
+                    retryBtn.type = 'button';
+                    retryBtn.className = 'button';
+                    retryBtn.id = 'retryAiBtn';
+                    retryBtn.textContent = 'Retry';
+                    retryBtn.addEventListener('click', () => {
+                        errorBubble.remove();
+                        chatInput.value = inputText;
+                        chatInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+                    });
+                    errorBubble.appendChild(retryBtn);
+                }
+                userInputContainer.insertAdjacentElement('beforebegin', errorBubble);
+                return;
+            }
+
             if (!response.ok) {
                 flash(
                     safeUiErrorMessage(
@@ -1814,24 +2087,31 @@ chatInput?.addEventListener('keydown', async function (e) {
             errorBubble.classList.add('ai-bubble');
 
             if (error.name === 'AbortError') {
-                errorBubble.innerHTML = `
-                    <p>AI is taking too long (over ${aiTimeoutSeconds}s). Please try again or increase AI Response Timeout in Settings.</p>
-                    <button type="button" class="button" id="retryAiBtn">Retry</button>
-                `;
+                sendAiCancel(requestId);
+                const p = document.createElement('p');
+                p.textContent = `${timedOutAction} timed out (over ${aiTimeoutSeconds}s). Nothing was saved — please try again or increase AI Response Timeout in Settings.`;
+                errorBubble.appendChild(p);
+                if (completedActions.length === 0) {
+                    const retryBtn = document.createElement('button');
+                    retryBtn.type = 'button';
+                    retryBtn.className = 'button';
+                    retryBtn.id = 'retryAiBtn';
+                    retryBtn.textContent = 'Retry';
+                    retryBtn.addEventListener('click', () => {
+                        errorBubble.remove();
+                        chatInput.value = inputText;
+                        chatInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+                    });
+                    errorBubble.appendChild(retryBtn);
+                }
                 userInputContainer.insertAdjacentElement('beforebegin', errorBubble);
-
-                const retryBtn = errorBubble.querySelector('#retryAiBtn');
-                retryBtn.addEventListener('click', () => {
-                    errorBubble.remove();
-                    chatInput.value = inputText;
-                    chatInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-                });
             } else {
                 console.error('AI chat request failed:', error);
                 errorBubble.textContent = 'Sorry, I could not complete that request. Please try again.';
                 userInputContainer.insertAdjacentElement('beforebegin', errorBubble);
             }
         } finally {
+            if (loadingTextEl) loadingTextEl.textContent = 'Working';
             chatLoading?.classList.add('hidden');
             chatInput.disabled = false;
             chatInput.removeAttribute('aria-busy');

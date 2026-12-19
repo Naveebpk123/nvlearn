@@ -255,3 +255,33 @@ def test_extract_images_regions_tesseract_fallback_on_gemini_failure(monkeypatch
     assert len(regions) == 1
     assert regions[0].kind == "text"
     assert regions[0].text == "Fallback OCR text"
+
+
+def test_upload_timeout_rolls_back_note_and_diagrams(
+    logged_in_client, db, user, monkeypatch
+):
+    from ai_service import AITimeoutError
+    from app.services.extraction_service import Region
+
+    monkeypatch.setattr(
+        "app.uploads.routes.extract_images_regions",
+        lambda imgs: [
+            Region(kind="text", text="Page 1 text", page_num=0),
+            Region(kind="diagram", image_bytes=_make_png_bytes(80, 60), page_num=0),
+        ],
+    )
+
+    def timeout_format(md, uid):
+        raise AITimeoutError("format timed out")
+
+    monkeypatch.setattr("app.uploads.routes.format_note_content", timeout_format)
+
+    files = [("files", ("cam.png", BytesIO(_make_png_bytes(100, 100)), "image/png"))]
+    res = logged_in_client.post("/upload_note_file", files=files)
+    assert res.status_code == 504
+    data = res.json()
+    assert data["status"] == "error"
+    assert "No note was created" in data["message"]
+
+    assert len(db.scalars(select(Note).where(Note.user_id == user.id)).all()) == 0
+    assert len(db.scalars(select(Diagram).where(Diagram.user_id == user.id)).all()) == 0

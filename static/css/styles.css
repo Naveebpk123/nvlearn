@@ -569,6 +569,13 @@ label {
     transform: translateY(-2px);
 }
 
+.card.flashcard-set {
+    width: 100%;
+    max-width: 360px;
+    box-sizing: border-box;
+    overflow: hidden;
+}
+
 .confirm-modal {
     padding: 20px;
     display: flex;

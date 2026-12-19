@@ -38,15 +38,27 @@ def decode_session_cookie(secret_key: str, cookie_val: str | None) -> dict:
     return json.loads(base64.b64decode(unsigned).decode("utf-8"))
 
 
+def _session_cookie_domain(client: TestClient) -> str:
+    """Return the CookieJar domain httpx/http.cookiejar uses for client.base_url."""
+    host = client.base_url.host or "testserver"
+    return host if "." in host else f"{host}.local"
+
+
 def get_client_session(client: TestClient) -> dict:
     """Read the current decoded session dictionary from a FastAPI TestClient."""
-    raw = client.cookies.get("nvlearn_session")
+    raw = client.cookies.get("nvlearn_session", domain=_session_cookie_domain(client))
+    if raw is None:
+        raw = client.cookies.get("nvlearn_session")
     return decode_session_cookie(TestConfig.SECRET_KEY, raw)
 
 
 def set_client_session(client: TestClient, data: dict) -> None:
     """Set the signed Starlette session cookie on a FastAPI TestClient."""
-    client.cookies.set("nvlearn_session", encode_session_cookie(TestConfig.SECRET_KEY, data))
+    client.cookies.set(
+        "nvlearn_session",
+        encode_session_cookie(TestConfig.SECRET_KEY, data),
+        domain=_session_cookie_domain(client),
+    )
 
 
 def make_client(application) -> TestClient:

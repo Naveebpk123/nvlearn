@@ -243,11 +243,12 @@ def test_diagram_xmlpng_save_image_data_and_restore(logged_in_client, db, user):
 
 
 def test_fetch_flash_header_emitted_on_json_requests(app, client, monkeypatch):
+    from fastapi import Request
     from fastapi.responses import JSONResponse
     from app.core.flash import flash
 
     @app.get("/__test_flash_route")
-    def _test_flash_route(request):
+    def _test_flash_route(request: Request):
         flash(request, "Saved cleanly", "success")
         return JSONResponse({"ok": True})
 

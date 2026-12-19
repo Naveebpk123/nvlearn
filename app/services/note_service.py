@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ai_service import ask_gemini, is_ai_error
+from ai_service import AITimeoutError, ask_gemini, is_ai_error
 from vector_store import search_notes_vector
 
 from ..core.context import app_config_var, current_user_var
@@ -384,6 +384,8 @@ def format_note_content(md_content, user_id):
 
         ai_result = ask_gemini(action="format_note", question=placeholder_md)
         if is_ai_error(ai_result):
+            if ai_result.get("type") == "timeout":
+                raise AITimeoutError(ai_result.get("msg") or "AI request timed out")
             logger.warning(
                 "[format_note_content] AI error type=%s; returning original",
                 ai_result.get("type"),
@@ -437,6 +439,8 @@ def format_note_content(md_content, user_id):
         )
         return final_md
 
+    except AITimeoutError:
+        raise
     except Exception as e:
         logger.exception("[format_note_content] Unexpected error: %s", e)
         return md_content

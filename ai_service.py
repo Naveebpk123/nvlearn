@@ -57,6 +57,22 @@ class MissingAPIKeyError(Exception):
         super().__init__(message)
 
 
+class AITimeoutError(Exception):
+    """Raised when an individual AI call exceeds the configured response timeout."""
+
+
+class AICancelledError(Exception):
+    """Raised when an in-flight AI request is cancelled or the client disconnects."""
+
+
+def _is_timeout_error(err: object) -> bool:
+    """Return True if err represents a network/SDK timeout (requests, httpx, or stdlib)."""
+    if isinstance(err, (requests.exceptions.Timeout, TimeoutError)):
+        return True
+    name = type(err).__name__.lower()
+    return "timeout" in name
+
+
 # ── Error + validation helpers ────────────────────────────────────────
 
 def is_rate_limit_error(e):
@@ -309,10 +325,12 @@ def ask_intent_router(contents, username="", chat_only=False, new_session=False,
             except Exception as e:
                 last_err = e
                 logger.warning("[ask_intent_router] Gemini router '%s' failed: %s", model, e)
+                if _is_timeout_error(e):
+                    return ai_error("timeout", _timeout_error_message(timeout))
                 if selected_model == "auto" and is_rate_limit_error(e):
                     _record_gemini_rate_limit(key_fp, model, e)
                 continue
-        if last_err and isinstance(last_err, requests.exceptions.Timeout):
+        if last_err and _is_timeout_error(last_err):
             return ai_error("timeout", _timeout_error_message(timeout))
         if last_err and is_rate_limit_error(last_err):
             return ai_error(
@@ -1376,11 +1394,13 @@ def ask_gemini(question, action, user=None, count=None, role="note"):
                 "[ask_gemini] Model '%s' failed for action='%s': %s",
                 model, action, e,
             )
+            if _is_timeout_error(e):
+                return ai_error("timeout", _timeout_error_message(timeout))
             if selected_model == "auto" and is_rate_limit_error(e):
                 _record_gemini_rate_limit(key_fp, model, e)
             continue
 
-    if last_error and isinstance(last_error, requests.exceptions.Timeout):
+    if last_error and _is_timeout_error(last_error):
         return ai_error("timeout", _timeout_error_message(timeout))
 
     if last_error and is_rate_limit_error(last_error):
