@@ -136,6 +136,7 @@ class SystemConfig(Base):
 class Flashcard(Base):
     __tablename__ = "flashcards"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    title: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     card_data: Mapped[Dict[str, Any]] = mapped_column(JSON)
     is_saved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False)

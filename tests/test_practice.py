@@ -281,3 +281,71 @@ def test_quiz_attempts_returns_history_for_owner(logged_in_client, db, user):
     assert len(data["attempts"]) == 3
     assert [a["correct_answers"] for a in data["attempts"]] == [4, 3, 2]
     assert data["averages"]["average_correct"] == pytest.approx(3.0)
+
+
+# ── Flashcard renaming ────────────────────────────────────────────────────────
+
+
+def test_rename_flashcards_trims_and_persists_title(logged_in_client, db, user):
+    flashcard = Flashcard(
+        title="Original Deck",
+        card_data=["Original Deck", {"front": "Q1", "back": "A1"}],
+        is_saved=True,
+        user_id=user.id,
+        incorrect_ratio=0.0,
+    )
+    db.add(flashcard)
+    db.commit()
+
+    response = logged_in_client.post(
+        f"/rename-flashcards/{flashcard.id}",
+        json={"title": "  Organic Chemistry  "},
+    )
+    assert response.status_code == 200
+    assert response.json() == {"title": "Organic Chemistry"}
+
+    db.refresh(flashcard)
+    assert flashcard.title == "Organic Chemistry"
+
+
+@pytest.mark.parametrize("bad_title", ["", "   ", "x" * 201])
+def test_rename_flashcards_rejects_invalid_titles(logged_in_client, db, user, bad_title):
+    flashcard = Flashcard(
+        title="Keep This Title",
+        card_data=["Keep This Title", {"front": "Q1", "back": "A1"}],
+        is_saved=True,
+        user_id=user.id,
+        incorrect_ratio=0.0,
+    )
+    db.add(flashcard)
+    db.commit()
+
+    response = logged_in_client.post(
+        f"/rename-flashcards/{flashcard.id}",
+        json={"title": bad_title},
+    )
+    assert response.status_code == 400
+
+    db.refresh(flashcard)
+    assert flashcard.title == "Keep This Title"
+
+
+def test_user_cannot_rename_other_users_or_missing_flashcards(logged_in_client, db, other_user):
+    other_flashcard = _create_other_user_and_flashcard(db, other_user, is_saved=True)
+    other_flashcard.title = "Other User Title"
+    db.commit()
+
+    res_other = logged_in_client.post(
+        f"/rename-flashcards/{other_flashcard.id}",
+        json={"title": "Hacked Title"},
+    )
+    assert res_other.status_code == 404
+
+    db.refresh(other_flashcard)
+    assert other_flashcard.title == "Other User Title"
+
+    res_missing = logged_in_client.post(
+        "/rename-flashcards/999999",
+        json={"title": "Missing Deck"},
+    )
+    assert res_missing.status_code == 404

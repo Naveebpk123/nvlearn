@@ -89,6 +89,29 @@ def delete_flashcard(
     return JSONResponse(["Failed to delete", "error"])
 
 
+@router.post("/rename-flashcards/{flashcard_id}", name="rename_flashcards")
+async def rename_flashcards(
+    flashcard_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
+):
+    """Rename an owned flashcard set and return the updated title."""
+    flashcard_obj = db.get(Flashcard, flashcard_id)
+    if not flashcard_obj or flashcard_obj.user_id != current_user.id:
+        return JSONResponse({"error": "Flashcard set not found"}, status_code=404)
+    data = await _json_body(request)
+    raw_title = data.get("title")
+    new_title = raw_title.strip() if isinstance(raw_title, str) else ""
+    if not new_title:
+        return JSONResponse({"error": "Title cannot be empty"}, status_code=400)
+    if len(new_title) > 200:
+        return JSONResponse({"error": "Title cannot exceed 200 characters"}, status_code=400)
+    flashcard_obj.title = new_title
+    db.commit()
+    return JSONResponse({"title": flashcard_obj.title})
+
+
 @router.get("/quiz/{quiz_id}", response_class=HTMLResponse, name="take_quiz")
 def take_quiz(
     quiz_id: int,

@@ -20,7 +20,16 @@
             <div class="note-container">
                 {% for flashcard in flashcards %}
                     <div class="card flashcard-set" data-flashcard-id="{{ flashcard.id }}">
-                        <h3>{{ flashcard.card_data[0] }}</h3>
+                        {% set fc_title = flashcard.title or (flashcard.card_data[0] if flashcard.card_data else 'Untitled Flashcards') %}
+                        <div class="flashcard-title-row">
+                            <h3 class="flashcard-title" title="{{ fc_title }}">{{ fc_title }}</h3>
+                            <button type="button" class="edit-flashcard-title-btn" data-flashcard-id="{{ flashcard.id }}" title="Rename flashcard set" aria-label="Rename flashcard set">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>
+                                    <path d="m15 5 4 4"/>
+                                </svg>
+                            </button>
+                        </div>
                         <div class="action-buttons">
                             <a href="{{ url_for('practice.view_flashcards', flashcard_id=flashcard.id) }}" class="button cancel">View Set</a>
                             <button class="button danger delete-flashcard-btn" data-flashcard-id="{{ flashcard.id }}">Delete Set</button>

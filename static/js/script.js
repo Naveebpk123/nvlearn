@@ -912,14 +912,17 @@ if (modalSegmentedToggle) {
     });
 }
 
-function startRenamingQuiz(quizId, card) {
-    const titleEl = card?.querySelector('.quiz-title');
+function startInlineRename({ card, titleSelector, inputClass, endpoint, errorMessage, logPrefix }) {
+    const titleEl = card?.querySelector(titleSelector);
     if (!titleEl) return;
 
     const originalTitle = titleEl.textContent;
+    const restoredTag = titleEl.tagName.toLowerCase();
+    const restoredClass = titleEl.className;
+
     const input = document.createElement('input');
     input.type = 'text';
-    input.className = 'quiz-title-input';
+    input.className = inputClass;
     input.maxLength = 200;
     input.value = originalTitle;
 
@@ -929,8 +932,10 @@ function startRenamingQuiz(quizId, card) {
 
     let finished = false;
     const restore = (text) => {
-        const restored = document.createElement('h3');
-        restored.className = 'quiz-title';
+        const restored = document.createElement(restoredTag);
+        if (restoredClass) {
+            restored.className = restoredClass;
+        }
         restored.title = text;
         restored.textContent = text;
         input.replaceWith(restored);
@@ -945,22 +950,22 @@ function startRenamingQuiz(quizId, card) {
             return;
         }
         try {
-            const res = await fetch(`/rename-quiz/${quizId}`, {
+            const res = await fetch(endpoint, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ title: newTitle }),
             });
             if (!res.ok) {
                 restore(originalTitle);
-                flash('Could not rename quiz.', 'error');
+                flash(errorMessage, 'error');
                 return;
             }
             const data = await res.json();
             restore(data.title || newTitle);
         } catch (err) {
-            console.error('[quiz] rename error:', err);
+            console.error(`${logPrefix} rename error:`, err);
             restore(originalTitle);
-            flash('Could not rename quiz.', 'error');
+            flash(errorMessage, 'error');
         }
     };
 
@@ -978,15 +983,46 @@ function startRenamingQuiz(quizId, card) {
     input.addEventListener('blur', commit);
 }
 
-document.querySelectorAll('.edit-quiz-title-btn').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const quizId = btn.dataset.quizId;
-        const card = btn.closest('.quiz-card');
-        if (quizId && card) {
-            startRenamingQuiz(quizId, card);
-        }
+function bindInlineRenameButtons({ btnSelector, cardSelector, idDatasetKey, titleSelector, inputClass, buildEndpoint, errorMessage, logPrefix }) {
+    document.querySelectorAll(btnSelector).forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const itemId = btn.dataset[idDatasetKey];
+            const card = btn.closest(cardSelector);
+            if (itemId && card) {
+                startInlineRename({
+                    card,
+                    titleSelector,
+                    inputClass,
+                    endpoint: buildEndpoint(itemId),
+                    errorMessage,
+                    logPrefix,
+                });
+            }
+        });
     });
+}
+
+bindInlineRenameButtons({
+    btnSelector: '.edit-quiz-title-btn',
+    cardSelector: '.quiz-card',
+    idDatasetKey: 'quizId',
+    titleSelector: '.quiz-title',
+    inputClass: 'quiz-title-input',
+    buildEndpoint: (quizId) => `/rename-quiz/${quizId}`,
+    errorMessage: 'Could not rename quiz.',
+    logPrefix: '[quiz]',
+});
+
+bindInlineRenameButtons({
+    btnSelector: '.edit-flashcard-title-btn',
+    cardSelector: '.flashcard-set',
+    idDatasetKey: 'flashcardId',
+    titleSelector: '.flashcard-title',
+    inputClass: 'flashcard-title-input',
+    buildEndpoint: (flashcardId) => `/rename-flashcards/${flashcardId}`,
+    errorMessage: 'Could not rename flashcard set.',
+    logPrefix: '[flashcard]',
 });
 
 if (quizPreviousAttemptsBtns && quizPreviousAttemptsBtns.length > 0) {
