@@ -20,6 +20,7 @@ from .core.auth import (
 from .core.context import app_config_var, current_db_var, current_user_var
 from .core.database import Base, SessionLocal, create_engine_and_session
 from .core.flash import is_fetch_or_json_request
+from .core.rate_limit import RateLimitExceeded
 from .core.templates import STATIC_DIR, render_template
 from .jobs import start_scheduler, stop_scheduler
 from .models import SystemConfig, User
@@ -142,6 +143,18 @@ def create_app(config_class=Config) -> FastAPI:
     app.include_router(chat_router)
     app.include_router(practice_router)
     app.include_router(settings_router)
+
+    @app.exception_handler(RateLimitExceeded)
+    async def handle_rate_limit_exceeded(request: Request, exc: RateLimitExceeded):
+        return JSONResponse(
+            {
+                "error": exc.message,
+                "message": exc.message,
+                "retry_after": exc.retry_after,
+            },
+            status_code=429,
+            headers={"Retry-After": str(exc.retry_after)},
+        )
 
     @app.exception_handler(LoginRedirectRequired)
     async def handle_login_redirect(request: Request, exc: LoginRedirectRequired):

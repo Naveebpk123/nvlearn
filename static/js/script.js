@@ -24,6 +24,92 @@ const chatLoading = document.getElementById('chatLoading');
 const readNoteContent = document.getElementById('read-note-content');
 
 let currentSessionId = null;
+let aiRetryCountdownTimer = null;
+let rateLimitUntil = 0;
+let isAiRequestInFlight = false;
+
+function clearAiRetryCountdown() {
+    if (aiRetryCountdownTimer) {
+        clearInterval(aiRetryCountdownTimer);
+        aiRetryCountdownTimer = null;
+    }
+}
+
+function getActiveFailureBubble() {
+    return document.getElementById('activeAiFailureBubble');
+}
+
+function clearTransientFailures({ keepRateLimit = false } = {}) {
+    document
+        .querySelectorAll('#activeAiFailureBubble, [data-transient-failure="true"]')
+        .forEach((el) => {
+            if (keepRateLimit && el.dataset.messageKind === 'rate-limit') {
+                return;
+            }
+            el.remove();
+        });
+}
+
+function getRemainingRateLimitSeconds() {
+    if (!rateLimitUntil || Date.now() >= rateLimitUntil) return 0;
+    return Math.max(1, Math.ceil((rateLimitUntil - Date.now()) / 1000));
+}
+
+function syncRateLimitUi() {
+    const remaining = getRemainingRateLimitSeconds();
+    const sendBtn =
+        document.getElementById('sendAiBtn') ||
+        userInputContainer?.querySelector('button[type="submit"], .send-btn');
+
+    if (sendBtn) {
+        if (!sendBtn.dataset.originalLabel) {
+            sendBtn.dataset.originalLabel = sendBtn.textContent || 'Send';
+        }
+        if (remaining > 0) {
+            sendBtn.disabled = true;
+            sendBtn.textContent = `Wait ${remaining}s`;
+        } else {
+            sendBtn.disabled = false;
+            sendBtn.textContent = sendBtn.dataset.originalLabel;
+        }
+    }
+
+    const activeBubble = getActiveFailureBubble();
+    if (activeBubble && activeBubble.dataset.messageKind === 'rate-limit') {
+        const p = activeBubble.querySelector('p');
+        const retryBtn = activeBubble.querySelector('#retryAiBtn');
+        if (remaining > 0) {
+            if (p) {
+                p.textContent = `You're sending requests too quickly. Please wait ${remaining} seconds and try again.`;
+            }
+            if (retryBtn) {
+                retryBtn.disabled = true;
+                retryBtn.textContent = `Retry in ${remaining}s`;
+            }
+        } else {
+            if (p) {
+                p.textContent = 'Cooldown finished. You can retry your message now.';
+            }
+            if (retryBtn) {
+                retryBtn.disabled = false;
+                retryBtn.textContent = 'Retry';
+            }
+        }
+    }
+
+    if (remaining <= 0) {
+        rateLimitUntil = 0;
+        clearAiRetryCountdown();
+    }
+}
+
+function startRateLimitCooldown(retryAfterSeconds) {
+    const secs = Math.max(1, Math.ceil(Number(retryAfterSeconds) || 1));
+    rateLimitUntil = Date.now() + secs * 1000;
+    clearAiRetryCountdown();
+    aiRetryCountdownTimer = setInterval(syncRateLimitUi, 1000);
+    syncRateLimitUi();
+}
 
 const sidebarChatHistory = document.getElementById('sidebarChatHistory');
 const chatHistoryModal = document.getElementById('chatHistoryModal');
@@ -368,6 +454,7 @@ async function loadSession(sessionId) {
         const data = await res.json();
 
         currentSessionId = sessionId;
+        clearTransientFailures();
 
         document.querySelectorAll('.welcome-msg, .user-bubble, .ai-bubble').forEach(el => el.remove());
 
@@ -402,6 +489,7 @@ function startNewChat() {
     if (!contentWrapper || !userInputContainer) return;
 
     currentSessionId = null;
+    clearTransientFailures();
     document.querySelectorAll('.welcome-msg, .user-bubble, .ai-bubble').forEach(el => el.remove());
 
     const h1 = document.createElement('h1');
@@ -1545,7 +1633,15 @@ if (optionUpload && noteFileInput) {
                 }, 2000);
             } else {
                 if (typeof flash === 'function') {
-                    flash(data.message || 'Failed to create note.', 'error');
+                    const retryAfter = data.retry_after || response.headers.get('Retry-After');
+                    const fallback =
+                        response.status === 429 && retryAfter
+                            ? `You're sending requests too quickly. Please wait ${retryAfter} seconds and try again.`
+                            : 'Failed to create note.';
+                    flash(
+                        safeUiErrorMessage(data.error || data.message, fallback),
+                        'error'
+                    );
                 }
             }
         } catch (err) {
@@ -1795,7 +1891,15 @@ if (optionUpload && noteFileInput) {
                     window.location.href = `/edit/${data.note_id}`;
                 }, 1500);
             } else {
-                flash(data.message || 'Failed to create note.', 'error');
+                const retryAfter = data.retry_after || response.headers.get('Retry-After');
+                const fallback =
+                    response.status === 429 && retryAfter
+                        ? `You're sending requests too quickly. Please wait ${retryAfter} seconds and try again.`
+                        : 'Failed to create note.';
+                flash(
+                    safeUiErrorMessage(data.error || data.message, fallback),
+                    'error'
+                );
             }
         } catch (err) {
             clearTimeout(timeoutId);
@@ -1870,255 +1974,401 @@ chatInput?.addEventListener('input', function () {
  * and prepends it before routing — the frontend no longer needs to
  * know about history, trimming, or context windows.
  */
-chatInput?.addEventListener('keydown', async function (e) {
-    if (chatInput.disabled) return;
-    if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault();
-        const inputText = chatInput.value.trim();
-        if (inputText.length === 0) return;
+async function submitAiChatMessage() {
+    if (!chatInput || chatInput.disabled || isAiRequestInFlight) return;
+    const inputText = chatInput.value.trim();
+    if (inputText.length === 0) return;
 
-        const welcomeMsgTag = document.getElementsByClassName('welcome-msg');
-        if (welcomeMsgTag[0]) {
-            welcomeMsgTag[0].remove();
+    const remainingCooldown = getRemainingRateLimitSeconds();
+    if (remainingCooldown > 0) {
+        if (typeof flash === 'function') {
+            flash(
+                `Too many requests. Please wait ${remainingCooldown} seconds and try again.`,
+                'error'
+            );
         }
+        return;
+    }
 
+    isAiRequestInFlight = true;
+
+    const welcomeMsgTag = document.getElementsByClassName('welcome-msg');
+    if (welcomeMsgTag[0]) {
+        welcomeMsgTag[0].remove();
+    }
+
+    const existingFailureBubble = getActiveFailureBubble();
+    const prevBubbleBeforeFailure = existingFailureBubble?.previousElementSibling;
+    const isSameFailedPrompt =
+        existingFailureBubble &&
+        prevBubbleBeforeFailure &&
+        prevBubbleBeforeFailure.classList.contains('user-bubble') &&
+        prevBubbleBeforeFailure.textContent.trim() === inputText;
+
+    let pendingUserBubble = null;
+    if (!isSameFailedPrompt) {
         const userBubble = document.createElement('div');
         const userBubbleText = document.createElement('p');
         userBubble.classList.add('user-bubble');
         userBubbleText.textContent = inputText;
         userBubble.appendChild(userBubbleText);
         userInputContainer.insertAdjacentElement('beforebegin', userBubble);
+        pendingUserBubble = userBubble;
+    }
 
-        chatInput.value = '';
-        chatInput.style.height = 'auto';
-        chatInput.disabled = true;
-        chatInput.setAttribute('aria-busy', 'true');
-        chatLoading?.classList.remove('hidden');
-        if (chatLoading) {
-            userInputContainer.insertAdjacentElement('beforebegin', chatLoading);
+    chatInput.value = '';
+    chatInput.style.height = 'auto';
+    chatInput.disabled = true;
+    chatInput.setAttribute('aria-busy', 'true');
+    chatLoading?.classList.remove('hidden');
+    if (chatLoading) {
+        userInputContainer.insertAdjacentElement('beforebegin', chatLoading);
+    }
+
+    const aiTimeoutSeconds = Number(window.NVLEARN_AI_TIMEOUT_SECONDS) || 180;
+    const requestId = createAiRequestId();
+    const controller = new AbortController();
+    let timeoutId = null;
+    let timedOutAction = 'AI request';
+    let completedActions = [];
+    const loadingTextEl = chatLoading?.querySelector('span:last-child');
+    if (loadingTextEl) loadingTextEl.textContent = 'Working';
+
+    const resetTimer = () => {
+        if (timeoutId) clearTimeout(timeoutId);
+        timeoutId = setTimeout(
+            () => controller.abort(),
+            (aiTimeoutSeconds * 1000) + CLIENT_TIMEOUT_GRACE_MS
+        );
+    };
+    resetTimer();
+
+    const appendPartialLinks = (container, createdIds) => {
+        if (!createdIds || typeof createdIds !== 'object') return;
+        const actionsRow = document.createElement('div');
+        actionsRow.className = 'ai-bubble-actions';
+        if (Array.isArray(createdIds.note_ids)) {
+            createdIds.note_ids.forEach((nId) => {
+                const link = document.createElement('a');
+                link.className = 'button';
+                link.href = `/edit/${nId}`;
+                link.textContent = 'View Note';
+                link.target = '_blank';
+                actionsRow.appendChild(link);
+            });
         }
-
-        const aiTimeoutSeconds = Number(window.NVLEARN_AI_TIMEOUT_SECONDS) || 180;
-        const requestId = createAiRequestId();
-        const controller = new AbortController();
-        let timeoutId = null;
-        let timedOutAction = 'AI request';
-        let completedActions = [];
-        const loadingTextEl = chatLoading?.querySelector('span:last-child');
-        if (loadingTextEl) loadingTextEl.textContent = 'Working';
-
-        const resetTimer = () => {
-            if (timeoutId) clearTimeout(timeoutId);
-            timeoutId = setTimeout(
-                () => controller.abort(),
-                (aiTimeoutSeconds * 1000) + CLIENT_TIMEOUT_GRACE_MS
-            );
-        };
-        resetTimer();
-
-        const appendPartialLinks = (container, createdIds) => {
-            if (!createdIds || typeof createdIds !== 'object') return;
-            const actionsRow = document.createElement('div');
-            actionsRow.className = 'ai-bubble-actions';
-            if (Array.isArray(createdIds.note_ids)) {
-                createdIds.note_ids.forEach((nId) => {
-                    const link = document.createElement('a');
-                    link.className = 'button';
-                    link.href = `/edit/${nId}`;
-                    link.textContent = 'View Note';
-                    link.target = '_blank';
-                    actionsRow.appendChild(link);
-                });
-            }
-            if (Array.isArray(createdIds.edited_note_ids)) {
-                createdIds.edited_note_ids.forEach((nId) => {
-                    const link = document.createElement('a');
-                    link.className = 'button';
-                    link.href = `/edit/${nId}`;
-                    link.textContent = 'View Updated Note';
-                    link.target = '_blank';
-                    actionsRow.appendChild(link);
-                });
-            }
-            if (createdIds.flashcard_id) {
+        if (Array.isArray(createdIds.edited_note_ids)) {
+            createdIds.edited_note_ids.forEach((nId) => {
                 const link = document.createElement('a');
                 link.className = 'button';
-                link.href = `/flashcards/${createdIds.flashcard_id}`;
-                link.textContent = 'View Flashcards';
+                link.href = `/edit/${nId}`;
+                link.textContent = 'View Updated Note';
                 link.target = '_blank';
                 actionsRow.appendChild(link);
-            }
-            if (createdIds.quiz_id) {
-                const link = document.createElement('a');
-                link.className = 'button';
-                link.href = `/quiz/${createdIds.quiz_id}`;
-                link.textContent = 'View Quiz';
-                link.target = '_blank';
-                actionsRow.appendChild(link);
-            }
-            if (actionsRow.children.length > 0) {
-                container.appendChild(actionsRow);
-            }
-        };
+            });
+        }
+        if (createdIds.flashcard_id) {
+            const link = document.createElement('a');
+            link.className = 'button';
+            link.href = `/flashcards/${createdIds.flashcard_id}`;
+            link.textContent = 'View Flashcards';
+            link.target = '_blank';
+            actionsRow.appendChild(link);
+        }
+        if (createdIds.quiz_id) {
+            const link = document.createElement('a');
+            link.className = 'button';
+            link.href = `/quiz/${createdIds.quiz_id}`;
+            link.textContent = 'View Quiz';
+            link.target = '_blank';
+            actionsRow.appendChild(link);
+        }
+        if (actionsRow.children.length > 0) {
+            container.appendChild(actionsRow);
+        }
+    };
 
-        try {
-            const response = await fetch('/ai-response', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Accept: 'application/x-ndjson',
-                    'X-AI-Request-Id': requestId,
-                },
-                body: JSON.stringify({
-                    request_id: requestId,
-                    session_id: currentSessionId,
-                    contents: [{ role: 'user', contents: inputText }]
-                }),
-                signal: controller.signal
+    const renderFailureBubble = ({
+        kind,
+        message,
+        retryAfter = 0,
+        createdIds = null,
+        allowRetry = true,
+        settingsRedirect = null,
+        headerFlashed = false,
+    }) => {
+        const priorFailure = getActiveFailureBubble();
+        const isRepeatFailure = Boolean(priorFailure);
+
+        // Remove any stray duplicate transient failure nodes
+        document
+            .querySelectorAll('[data-transient-failure="true"]')
+            .forEach((el) => {
+                if (el !== priorFailure) el.remove();
             });
 
-            let aiResponse = {};
-            let streamError = null;
-            const contentType = (response.headers.get('content-type') || '').toLowerCase();
-            if (contentType.includes('application/x-ndjson')) {
-                await readNdjsonStream(response, (evt) => {
-                    if (evt.type === 'action_start') {
-                        timedOutAction = evt.label ? evt.label.replace(/\.\.\.$/, '') : (evt.action || 'AI request');
-                        if (loadingTextEl && evt.label) {
-                            loadingTextEl.textContent = evt.label;
-                        }
-                        resetTimer();
-                    } else if (evt.type === 'action_done') {
-                        if (evt.action) completedActions.push(evt.action);
-                    } else if (evt.type === 'result') {
-                        aiResponse = evt.payload || {};
-                    } else if (evt.type === 'error') {
-                        streamError = evt;
-                    }
-                });
-            } else {
-                aiResponse = await response.json().catch(() => ({}));
-            }
-            clearTimeout(timeoutId);
-
-            if (streamError) {
-                const errorBubble = document.createElement('div');
-                errorBubble.classList.add('ai-bubble');
-                const p = document.createElement('p');
-                p.textContent = safeUiErrorMessage(
-                    streamError.message,
-                    'The timed-out action was not saved. Please try again.'
-                );
-                errorBubble.appendChild(p);
-                appendPartialLinks(errorBubble, streamError.created_ids);
-                const priorSaved = Array.isArray(streamError.completed_actions) && streamError.completed_actions.length > 0;
-                if (!priorSaved) {
-                    const retryBtn = document.createElement('button');
-                    retryBtn.type = 'button';
-                    retryBtn.className = 'button';
-                    retryBtn.id = 'retryAiBtn';
-                    retryBtn.textContent = 'Retry';
-                    retryBtn.addEventListener('click', () => {
-                        errorBubble.remove();
-                        chatInput.value = inputText;
-                        chatInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-                    });
-                    errorBubble.appendChild(retryBtn);
-                }
-                userInputContainer.insertAdjacentElement('beforebegin', errorBubble);
-                return;
-            }
-
-            if (!response.ok) {
-                flash(
-                    safeUiErrorMessage(
-                        aiResponse.message || aiResponse.error || aiResponse.msg,
-                        'Request failed. Please check your connection and try again.'
-                    ),
-                    'error'
-                );
-                return;
-            }
-
-            if (aiResponse.session_id !== undefined && aiResponse.session_id !== null) {
-                currentSessionId = aiResponse.session_id;
-            }
-
-            if (Array.isArray(aiResponse.mermaid_notes) && aiResponse.mermaid_notes.length > 0 && typeof window.convertPendingMermaidNotes === 'function') {
-                window.convertPendingMermaidNotes(aiResponse.mermaid_notes).catch(err => {
-                    console.error('[chat] background mermaid conversion failed:', err);
-                });
-            }
-
-            const aiBubble = document.createElement('div');
-            aiBubble.classList.add('ai-bubble', 'markdown-body');
-            const parts = [aiResponse.chat, aiResponse.note_action, aiResponse.notes]
-                .filter(part => typeof part === 'string' && part.trim().length > 0);
-            aiBubble.innerHTML = parts.map(part => renderMarkdown(part)).join('');
-
-            if (aiResponse.flashcard_id || aiResponse.quiz_id) {
-                const actionsRow = document.createElement('div');
-                actionsRow.className = 'ai-bubble-actions';
-                if (aiResponse.flashcard_id) {
-                    const flashcardLink = document.createElement('a');
-                    flashcardLink.className = 'button';
-                    flashcardLink.href = `/flashcards/${aiResponse.flashcard_id}`;
-                    flashcardLink.textContent = 'View Flashcards';
-                    flashcardLink.target = '_blank';
-                    actionsRow.appendChild(flashcardLink);
-                }
-                if (aiResponse.quiz_id) {
-                    const quizLink = document.createElement('a');
-                    quizLink.className = 'button';
-                    quizLink.href = `/quiz/${aiResponse.quiz_id}`;
-                    quizLink.textContent = 'View Quiz';
-                    quizLink.target = '_blank';
-                    actionsRow.appendChild(quizLink);
-                }
-                aiBubble.appendChild(actionsRow);
-            }
-
-            userInputContainer.insertAdjacentElement('beforebegin', aiBubble);
-            typesetMath(aiBubble);
-
-        } catch (error) {
-            clearTimeout(timeoutId);
-            const errorBubble = document.createElement('div');
-            errorBubble.classList.add('ai-bubble');
-
-            if (error.name === 'AbortError') {
-                sendAiCancel(requestId);
-                const p = document.createElement('p');
-                p.textContent = `${timedOutAction} timed out (over ${aiTimeoutSeconds}s). Nothing was saved — please try again or increase AI Response Timeout in Settings.`;
-                errorBubble.appendChild(p);
-                if (completedActions.length === 0) {
-                    const retryBtn = document.createElement('button');
-                    retryBtn.type = 'button';
-                    retryBtn.className = 'button';
-                    retryBtn.id = 'retryAiBtn';
-                    retryBtn.textContent = 'Retry';
-                    retryBtn.addEventListener('click', () => {
-                        errorBubble.remove();
-                        chatInput.value = inputText;
-                        chatInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-                    });
-                    errorBubble.appendChild(retryBtn);
-                }
-                userInputContainer.insertAdjacentElement('beforebegin', errorBubble);
-            } else {
-                console.error('AI chat request failed:', error);
-                errorBubble.textContent = 'Sorry, I could not complete that request. Please try again.';
-                userInputContainer.insertAdjacentElement('beforebegin', errorBubble);
-            }
-        } finally {
-            if (loadingTextEl) loadingTextEl.textContent = 'Working';
-            chatLoading?.classList.add('hidden');
-            chatInput.disabled = false;
-            chatInput.removeAttribute('aria-busy');
-            chatInput.focus();
+        if ((kind === 'rate-limit' || isRepeatFailure) && pendingUserBubble) {
+            pendingUserBubble.remove();
+            pendingUserBubble = null;
         }
+        if (!chatInput.value.trim()) {
+            chatInput.value = inputText;
+        }
+
+        const targetBubble = priorFailure || document.createElement('div');
+        if (!priorFailure) {
+            targetBubble.id = 'activeAiFailureBubble';
+            targetBubble.classList.add('ai-bubble');
+        }
+        targetBubble.dataset.transientFailure = 'true';
+        targetBubble.dataset.messageKind = kind;
+
+        targetBubble.innerHTML = '';
+        const p = document.createElement('p');
+        p.textContent = message;
+        targetBubble.appendChild(p);
+        appendPartialLinks(targetBubble, createdIds);
+
+        if (kind === 'rate-limit') {
+            const retryBtn = document.createElement('button');
+            retryBtn.type = 'button';
+            retryBtn.className = 'button';
+            retryBtn.id = 'retryAiBtn';
+            retryBtn.addEventListener('click', () => {
+                if (retryBtn.disabled) return;
+                if (!chatInput.value.trim()) {
+                    chatInput.value = inputText;
+                }
+                submitAiChatMessage();
+            });
+            targetBubble.appendChild(retryBtn);
+            if (!priorFailure) {
+                userInputContainer.insertAdjacentElement('beforebegin', targetBubble);
+            }
+            startRateLimitCooldown(retryAfter);
+        } else if (settingsRedirect) {
+            clearAiRetryCountdown();
+            const settingsLink = document.createElement('a');
+            settingsLink.className = 'button';
+            settingsLink.href = settingsRedirect;
+            settingsLink.textContent = 'Go to Settings →';
+            targetBubble.appendChild(settingsLink);
+            if (!priorFailure) {
+                userInputContainer.insertAdjacentElement('beforebegin', targetBubble);
+            }
+        } else {
+            clearAiRetryCountdown();
+            if (allowRetry) {
+                const retryBtn = document.createElement('button');
+                retryBtn.type = 'button';
+                retryBtn.className = 'button';
+                retryBtn.id = 'retryAiBtn';
+                retryBtn.textContent = 'Retry';
+                retryBtn.addEventListener('click', () => {
+                    chatInput.value = inputText;
+                    submitAiChatMessage();
+                });
+                targetBubble.appendChild(retryBtn);
+            }
+            if (!priorFailure) {
+                userInputContainer.insertAdjacentElement('beforebegin', targetBubble);
+            }
+        }
+
+        if (isRepeatFailure && !headerFlashed && typeof flash === 'function') {
+            flash(message, 'error');
+        }
+    };
+
+    try {
+        const response = await fetch('/ai-response', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/x-ndjson',
+                'X-AI-Request-Id': requestId,
+            },
+            body: JSON.stringify({
+                request_id: requestId,
+                session_id: currentSessionId,
+                contents: [{ role: 'user', contents: inputText }]
+            }),
+            signal: controller.signal
+        });
+
+        const headerFlashed = Boolean(
+            response.headers && response.headers.get('X-Flash-Messages')
+        );
+
+        let aiResponse = {};
+        let streamError = null;
+        const contentType = (response.headers.get('content-type') || '').toLowerCase();
+        if (contentType.includes('application/x-ndjson')) {
+            await readNdjsonStream(response, (evt) => {
+                if (evt.type === 'action_start') {
+                    timedOutAction = evt.label ? evt.label.replace(/\.\.\.$/, '') : (evt.action || 'AI request');
+                    if (loadingTextEl && evt.label) {
+                        loadingTextEl.textContent = evt.label;
+                    }
+                    resetTimer();
+                } else if (evt.type === 'action_done') {
+                    if (evt.action) completedActions.push(evt.action);
+                } else if (evt.type === 'result') {
+                    aiResponse = evt.payload || {};
+                } else if (evt.type === 'error') {
+                    streamError = evt;
+                }
+            });
+        } else {
+            aiResponse = await response.json().catch(() => ({}));
+        }
+        clearTimeout(timeoutId);
+
+        if (streamError) {
+            const priorSaved = Array.isArray(streamError.completed_actions) && streamError.completed_actions.length > 0;
+            const msg = safeUiErrorMessage(
+                streamError.message,
+                'The timed-out action was not saved. Please try again.'
+            );
+            renderFailureBubble({
+                kind: 'error',
+                message: msg,
+                createdIds: streamError.created_ids,
+                allowRetry: !priorSaved && !streamError.redirect,
+                settingsRedirect: streamError.redirect || null,
+                headerFlashed,
+            });
+            return;
+        }
+
+        if (!response.ok) {
+            if (response.status === 429) {
+                const retryAfter = Number(
+                    aiResponse.retry_after || response.headers.get('Retry-After') || 1
+                );
+                const fallback = `You're sending requests too quickly. Please wait ${retryAfter} seconds and try again.`;
+                const msg = safeUiErrorMessage(
+                    aiResponse.error || aiResponse.message || aiResponse.msg,
+                    fallback
+                );
+                renderFailureBubble({
+                    kind: 'rate-limit',
+                    message: msg,
+                    retryAfter,
+                    allowRetry: false,
+                    headerFlashed,
+                });
+                return;
+            }
+            const isAuthOrConfigErr =
+                response.status === 401 ||
+                response.status === 403 ||
+                Boolean(aiResponse.redirect);
+            const errMsg = safeUiErrorMessage(
+                aiResponse.message || aiResponse.error || aiResponse.msg,
+                'Request failed. Please check your connection and try again.'
+            );
+            renderFailureBubble({
+                kind: 'error',
+                message: errMsg,
+                allowRetry: !isAuthOrConfigErr,
+                settingsRedirect: aiResponse.redirect || (isAuthOrConfigErr ? '/settings#ai' : null),
+                headerFlashed,
+            });
+            return;
+        }
+
+        rateLimitUntil = 0;
+        clearAiRetryCountdown();
+        clearTransientFailures();
+
+        if (aiResponse.session_id !== undefined && aiResponse.session_id !== null) {
+            currentSessionId = aiResponse.session_id;
+        }
+
+        if (Array.isArray(aiResponse.mermaid_notes) && aiResponse.mermaid_notes.length > 0 && typeof window.convertPendingMermaidNotes === 'function') {
+            window.convertPendingMermaidNotes(aiResponse.mermaid_notes).catch(err => {
+                console.error('[chat] background mermaid conversion failed:', err);
+            });
+        }
+
+        const aiBubble = document.createElement('div');
+        aiBubble.classList.add('ai-bubble', 'markdown-body');
+        const parts = [aiResponse.chat, aiResponse.note_action, aiResponse.notes]
+            .filter(part => typeof part === 'string' && part.trim().length > 0);
+        aiBubble.innerHTML = parts.map(part => renderMarkdown(part)).join('');
+
+        if (aiResponse.flashcard_id || aiResponse.quiz_id) {
+            const actionsRow = document.createElement('div');
+            actionsRow.className = 'ai-bubble-actions';
+            if (aiResponse.flashcard_id) {
+                const flashcardLink = document.createElement('a');
+                flashcardLink.className = 'button';
+                flashcardLink.href = `/flashcards/${aiResponse.flashcard_id}`;
+                flashcardLink.textContent = 'View Flashcards';
+                flashcardLink.target = '_blank';
+                actionsRow.appendChild(flashcardLink);
+            }
+            if (aiResponse.quiz_id) {
+                const quizLink = document.createElement('a');
+                quizLink.className = 'button';
+                quizLink.href = `/quiz/${aiResponse.quiz_id}`;
+                quizLink.textContent = 'View Quiz';
+                quizLink.target = '_blank';
+                actionsRow.appendChild(quizLink);
+            }
+            aiBubble.appendChild(actionsRow);
+        }
+
+        userInputContainer.insertAdjacentElement('beforebegin', aiBubble);
+        typesetMath(aiBubble);
+
+    } catch (error) {
+        clearTimeout(timeoutId);
+        if (error.name === 'AbortError') {
+            sendAiCancel(requestId);
+            const msg = `${timedOutAction} timed out (over ${aiTimeoutSeconds}s). Nothing was saved — please try again or increase AI Response Timeout in Settings.`;
+            renderFailureBubble({
+                kind: 'error',
+                message: msg,
+                allowRetry: completedActions.length === 0,
+                headerFlashed: false,
+            });
+        } else {
+            console.error('AI chat request failed:', error);
+            renderFailureBubble({
+                kind: 'error',
+                message: 'Sorry, I could not complete that request. Please try again.',
+                allowRetry: true,
+                headerFlashed: false,
+            });
+        }
+    } finally {
+        isAiRequestInFlight = false;
+        if (loadingTextEl) loadingTextEl.textContent = 'Working';
+        chatLoading?.classList.add('hidden');
+        chatInput.disabled = false;
+        chatInput.removeAttribute('aria-busy');
+        chatInput.focus();
+    }
+}
+
+chatInput?.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        submitAiChatMessage();
     }
 });
+
+(function bindAiSendButton() {
+    const sendBtn =
+        document.getElementById('sendAiBtn') ||
+        userInputContainer?.querySelector('button[type="submit"], .send-btn');
+    sendBtn?.addEventListener('click', (e) => {
+        e.preventDefault();
+        submitAiChatMessage();
+    });
+})();
 /**
  * Dark Mode & Theme Switcher Controller
  * Supports 'light', 'dark', and 'system' options with localStorage persistence and OS media query listener.

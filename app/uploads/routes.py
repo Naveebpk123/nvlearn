@@ -20,6 +20,7 @@ from ..core.ai_cancel import register_request, unregister_request
 from ..core.auth import require_user
 from ..core.context import current_db_var, current_user_var
 from ..core.database import SessionLocal, get_db
+from ..core.rate_limit import enforce_limit
 from ..jobs import run_post_save_note_tasks
 from ..models import Diagram, Note, User
 from ..services.extraction_service import (
@@ -112,6 +113,12 @@ async def upload_note_file(
     file: Optional[UploadFile] = File(default=None),
 ):
     """Extract markdown/text and inline diagrams from uploaded files and index asynchronously."""
+    enforce_limit(
+        f"upload:user:{current_user.id}",
+        5,
+        60,
+        "You're sending requests too quickly. Please wait {retry_after} seconds and try again.",
+    )
     valid_files = [f for f in files if f and f.filename]
     if not valid_files and file and file.filename:
         valid_files = [file]

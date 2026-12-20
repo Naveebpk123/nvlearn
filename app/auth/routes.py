@@ -22,6 +22,13 @@ from ..core.auth import get_current_user, login_user, logout_user, require_user
 from ..core.csrf import require_csrf
 from ..core.database import get_db
 from ..core.flash import flash
+from ..core.rate_limit import (
+    RateLimitExceeded,
+    enforce_limit,
+    get_client_ip,
+    limit_by_ip,
+    normalize_email_key,
+)
 from ..core.security import check_password_hash, generate_password_hash
 from ..core.templates import render_template
 from ..models import SystemConfig, User
@@ -187,7 +194,20 @@ def setup_submit(
         return render_template(request, "setup.html", has_env_smtp=has_env_smtp, **form_state)
 
 
-@router.post("/setup/test-smtp", name="test_smtp")
+@router.post(
+    "/setup/test-smtp",
+    name="test_smtp",
+    dependencies=[
+        Depends(
+            limit_by_ip(
+                "test_smtp",
+                5,
+                300,
+                "Too many attempts. Please wait {retry_after} seconds and try again.",
+            )
+        )
+    ],
+)
 async def test_smtp(
     request: Request,
     db: Session = Depends(get_db),
@@ -260,6 +280,29 @@ def register_submit(
         return RedirectResponse(url="/", status_code=303)
 
     if request.session.get("pending_register"):
+        ip = get_client_ip(request)
+        pending_email = normalize_email_key(request.session.get("pending_auth_email") or "")
+        try:
+            enforce_limit(
+                f"otp:ip_email:{ip}:{pending_email}",
+                5,
+                600,
+                "Too many attempts. Please wait {retry_after} seconds and try again.",
+            )
+        except RateLimitExceeded as exc:
+            flash(request, exc.message, "error")
+            resp = render_template(
+                request,
+                "register.html",
+                status_code=429,
+                show_code=True,
+                verification_email=request.session.get("pending_auth_email"),
+                errors={},
+                form_data={"code": code.strip()},
+            )
+            resp.headers["Retry-After"] = str(exc.retry_after)
+            return resp
+
         submitted_code = code.strip()
         errors: dict[str, str] = {}
         if not submitted_code:
@@ -323,6 +366,28 @@ def register_submit(
     clean_name = name.strip()
     clean_email = email.strip()
     form_data = {"name": clean_name, "email": clean_email}
+
+    ip = get_client_ip(request)
+    try:
+        enforce_limit(
+            f"register:ip:{ip}",
+            5,
+            3600,
+            "Too many attempts. Please wait {retry_after} seconds and try again.",
+        )
+    except RateLimitExceeded as exc:
+        flash(request, exc.message, "error")
+        resp = render_template(
+            request,
+            "register.html",
+            status_code=429,
+            show_code=False,
+            errors={},
+            form_data=form_data,
+        )
+        resp.headers["Retry-After"] = str(exc.retry_after)
+        return resp
+
     errors = {}
     if not clean_name:
         errors["name"] = "This field is required."
@@ -452,6 +517,29 @@ def login_submit(
         return RedirectResponse(url="/", status_code=303)
 
     if request.session.get("pending_login"):
+        ip = get_client_ip(request)
+        pending_email = normalize_email_key(request.session.get("pending_auth_email") or "")
+        try:
+            enforce_limit(
+                f"otp:ip_email:{ip}:{pending_email}",
+                5,
+                600,
+                "Too many attempts. Please wait {retry_after} seconds and try again.",
+            )
+        except RateLimitExceeded as exc:
+            flash(request, exc.message, "error")
+            resp = render_template(
+                request,
+                "login.html",
+                status_code=429,
+                show_code=True,
+                verification_email=request.session.get("pending_auth_email"),
+                errors={},
+                form_data={"code": code.strip()},
+            )
+            resp.headers["Retry-After"] = str(exc.retry_after)
+            return resp
+
         submitted_code = code.strip()
         errors: dict[str, str] = {}
         if not submitted_code:
@@ -511,6 +599,35 @@ def login_submit(
 
     clean_email = email.strip()
     form_data = {"email": clean_email}
+
+    ip = get_client_ip(request)
+    try:
+        if clean_email:
+            enforce_limit(
+                f"login:ip_email:{ip}:{normalize_email_key(clean_email)}",
+                5,
+                300,
+                "Too many attempts. Please wait {retry_after} seconds and try again.",
+            )
+        enforce_limit(
+            f"login:ip:{ip}",
+            20,
+            300,
+            "Too many attempts. Please wait {retry_after} seconds and try again.",
+        )
+    except RateLimitExceeded as exc:
+        flash(request, exc.message, "error")
+        resp = render_template(
+            request,
+            "login.html",
+            status_code=429,
+            show_code=False,
+            errors={},
+            form_data=form_data,
+        )
+        resp.headers["Retry-After"] = str(exc.retry_after)
+        return resp
+
     errors = {}
     if not clean_email:
         errors["email"] = "This field is required."

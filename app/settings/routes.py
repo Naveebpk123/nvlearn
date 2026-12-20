@@ -22,6 +22,7 @@ from ..config import Config
 from ..core.auth import require_user
 from ..core.context import app_config_var
 from ..core.database import get_db
+from ..core.rate_limit import limit_by_user
 from ..core.security import check_password_hash, generate_password_hash
 from ..core.templates import render_template
 from ..models import SystemConfig, User
@@ -476,7 +477,11 @@ async def change_password(
         )
 
 
-@router.post("/fetch-role-models", name="fetch_role_models")
+@router.post(
+    "/fetch-role-models",
+    name="fetch_role_models",
+    dependencies=[Depends(limit_by_user("fetch_role_models", 10, 60))],
+)
 async def fetch_role_models(
     request: Request,
     current_user: User = Depends(require_user),
@@ -675,7 +680,11 @@ async def save_ai_role(
         )
 
 
-@router.post("/test-ai-role", name="test_ai_role")
+@router.post(
+    "/test-ai-role",
+    name="test_ai_role",
+    dependencies=[Depends(limit_by_user("test_ai_role", 10, 60))],
+)
 async def test_ai_role(
     request: Request,
     current_user: User = Depends(require_user),

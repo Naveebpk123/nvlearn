@@ -10,6 +10,7 @@ import pytest
 from app import create_app
 from app.config import Config
 from app.core.database import Base, get_db
+from app.core.rate_limit import rate_limiter
 from app.core.security import generate_password_hash
 from app.models import SystemConfig, User
 
@@ -64,6 +65,14 @@ def set_client_session(client: TestClient, data: dict) -> None:
 def make_client(application) -> TestClient:
     """Create a fresh unauthenticated FastAPI TestClient for an app instance."""
     return TestClient(application, follow_redirects=False)
+
+
+@pytest.fixture(autouse=True)
+def reset_rate_limiter():
+    """Ensure rate limiter state is isolated across every test."""
+    rate_limiter.reset()
+    yield
+    rate_limiter.reset()
 
 
 @pytest.fixture

@@ -32,6 +32,7 @@ from ..core.ai_cancel import cancel_request, register_request, unregister_reques
 from ..core.auth import require_user
 from ..core.context import current_db_var, current_user_var
 from ..core.database import SessionLocal, get_db
+from ..core.rate_limit import enforce_limit
 from ..core.templates import render_template
 from ..jobs import run_post_save_note_tasks
 from ..models import ChatMessage, ChatSession, Flashcard, Note, Quiz, User
@@ -185,6 +186,22 @@ async def ai_response(
     message = data.get("contents") or []
     request_id = data.get("request_id") or request.headers.get("X-AI-Request-Id") or ""
     wants_ndjson = "application/x-ndjson" in (request.headers.get("accept") or "").lower()
+
+    has_non_empty_prompt = (
+        any(
+            isinstance(m, dict) and str(m.get("contents") or "").strip()
+            for m in message
+        )
+        if isinstance(message, list)
+        else bool(str(message or "").strip())
+    )
+    if has_non_empty_prompt:
+        enforce_limit(
+            f"ai_response:user:{current_user.id}",
+            15,
+            60,
+            "You're sending requests too quickly. Please wait {retry_after} seconds and try again.",
+        )
 
     if incoming_session_id:
         chat_session = db.get(ChatSession, incoming_session_id)
@@ -989,7 +1006,6 @@ async def _run_ai_pipeline(
             or note_action_html_content
             or all_get_notes
             or (all_results[0] if all_results else None)
-            or (all_errors[0] if all_errors else None)
         )
 
         if user_message_text and assistant_text:
