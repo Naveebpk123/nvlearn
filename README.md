@@ -24,6 +24,9 @@ In short: NVLearn helps a learner move from passive note storage to active revis
   - First-run `/setup` wizard and request middleware guard that directs unconfigured instances to initial setup.
   - **Single-User Local Mode**: zero-password automatic sign-in (`local@nvlearn.local`) for private desktop/local use with no login prompt.
   - **Multi-User Mode**: account registration and login with password hashing, toggleable 6-digit Gmail OTP verification (`require_email_confirmation`), password visibility toggles, `/logout` session sign-out, and admin **Instance & Account Mode** controls in Settings.
+- **Sliding Window Counter Rate Limiting**:
+  - In-memory, thread-safe limiter (`app/core/rate_limit.py`) using `time.monotonic()` that returns HTTP `429` + `Retry-After` across auth, OTP verification, SMTP test, AI chat, upload, and settings-test endpoints.
+  - Includes a 5-guess OTP hard cap that invalidates pending 2FA codes after repeated wrong guesses, plus `/ai-chat` cooldown locking (`rateLimitUntil`) and single failure-bubble deduplication (`#activeAiFailureBubble`) so blocked attempts don't pile up in the UI or pollute `ChatMessage` history.
 - **Strict BYOK & Role-Based AI Configuration**:
   - Zero server-side default AI keys; users configure personal credentials in **Settings → AI & API Key** (`/settings#ai`), encrypted at rest with Fernet (`SECRET_KEY`).
   - Independent provider and model selection (**Google Gemini**, **Cloudflare Workers AI**, and **OpenAI-compatible** endpoints such as local Ollama `http://localhost:11434/v1`, OpenRouter, Groq, or LM Studio, with no cross-provider fallback) across two roles:
@@ -102,7 +105,7 @@ In short: NVLearn helps a learner move from passive note storage to active revis
 
 ## Architecture at a Glance
 
-NVLearn uses a **FastAPI application factory** and modular **`APIRouter`** architecture. Each user-facing feature lives under `app/<feature>/`, shared FastAPI infrastructure (`database.py`, `auth.py`, `flash.py`, `templates.py`, `csrf.py`, `security.py`, `context.py`) lives under `app/core/`, and shared business logic lives in `app/services/`. Blocking AI/OCR calls run off the event loop via `asyncio.to_thread(...)`, and note metadata + vector indexing run immediately after saving via FastAPI `BackgroundTasks`.
+NVLearn uses a **FastAPI application factory** and modular **`APIRouter`** architecture. Each user-facing feature lives under `app/<feature>/`, shared FastAPI infrastructure (`database.py`, `auth.py`, `flash.py`, `templates.py`, `csrf.py`, `rate_limit.py`, `ai_cancel.py`, `security.py`, `context.py`) lives under `app/core/`, and shared business logic lives in `app/services/`. Blocking AI/OCR calls run off the event loop via `asyncio.to_thread(...)`, and note metadata + vector indexing run immediately after saving via FastAPI `BackgroundTasks`.
 
 ```text
 run.py                          ← start here (uvicorn factory)
@@ -143,11 +146,13 @@ study-project/
 |   +-- models.py          # Note, User (with role-based encrypted AI & break settings), SystemConfig, Flashcard, Quiz, QuizAttempt, Diagram, ChatSession, ChatMessage
 |   +-- jobs.py            # Background scheduler jobs + FastAPI BackgroundTasks worker (run_post_save_note_tasks)
 |   +-- core/              # FastAPI infrastructure
+|   |   +-- ai_cancel.py   # User-scoped in-memory cancellation registry for in-flight AI requests
 |   |   +-- auth.py        # get_current_user, require_user (302/401), require_admin, session login/logout
 |   |   +-- context.py     # contextvars for active DB session, user, and app config
 |   |   +-- csrf.py        # SessionMiddleware-backed CSRF token helpers
 |   |   +-- database.py    # Engine, SQLite WAL pragmas, SessionLocal, Base, get_db()
 |   |   +-- flash.py       # Session flash queue + X-Flash-Messages header helpers
+|   |   +-- rate_limit.py  # In-memory Sliding Window Counter rate limiter & 429 helpers
 |   |   +-- security.py    # Werkzeug-compatible pbkdf2/scrypt password hashing & verification
 |   |   +-- templates.py   # Jinja2Templates bridge with Flask-compatible url_for & globals
 |   +-- services/
@@ -188,7 +193,7 @@ study-project/
 |   +-- js/tiptap-bundle.js # Local offline-ready TipTap v3 + KaTeX + lowlight bundle
 |   +-- vendor/            # Vendored offline JS/font assets (marked, dompurify, mathjax, apexcharts, katex, optional drawio/)
 +-- templates/             # Jinja2 templates
-+-- tests/                 # Pytest suite (FastAPI TestClient across 9 modules)
++-- tests/                 # Pytest suite (FastAPI TestClient across 10 modules)
 ```
 
 ## Requirements
@@ -196,6 +201,8 @@ study-project/
 Install Python 3.10 or newer. Python 3.11+ is recommended.
 
 Only Python and a `SECRET_KEY` in `.env` are required to boot NVLearn. Personal AI credentials (**Google Gemini**, **Cloudflare Workers AI**, and/or **OpenAI-compatible** endpoints such as local Ollama) and optional Gmail SMTP credentials are configured directly in the browser via `/setup` and **Settings** (`/settings#ai`).
+
+The native **Tesseract OCR engine** is optional and is only needed for the local `pytesseract` OCR fallback when Google Gemini vision OCR is unavailable or errors.
 
 ## Installation Guide
 
@@ -282,7 +289,25 @@ python scripts/install_drawio.py
 
 This extracts the static Draw.io webapp into `static/vendor/drawio/` (gitignored), copies `static/js/nvlearn-eraser.js` into `static/vendor/drawio/plugins/`, and registers it in `js/PostConfig.js` so the native toolbar Vector Eraser (`E`) next to Freehand (`X`) loads even in `offline=1` mode. If `static/vendor/drawio/index.html` is not present, NVLearn automatically falls back to `https://embed.diagrams.net/`.
 
-### 8. Install with a Provided Database
+### 8. Install Tesseract OCR Engine (Optional Fallback)
+
+`pytesseract` in `requirements.txt` is only a Python wrapper — it does **not** install the native Tesseract binary itself. You only need the system engine if you want the local `pytesseract` OCR fallback when Google Gemini vision OCR is unavailable or errors.
+
+| OS | Install Command / Source |
+| :--- | :--- |
+| **Windows** | `winget install --id UB-Mannheim.TesseractOCR --exact --source winget` (or download the 64-bit installer from `https://github.com/UB-Mannheim/tesseract/wiki`). Add the install folder (typically `C:\Program Files\Tesseract-OCR`) to your system `PATH` if the installer does not add it, then open a new terminal. |
+| **macOS (Homebrew)** | `brew install tesseract` (optional: `brew install tesseract-lang` for additional languages) |
+| **Ubuntu / Debian** | `sudo apt install tesseract-ocr` (optional: `sudo apt install tesseract-ocr-<lang>` for additional languages) |
+
+Verify the installation in a **new** terminal window:
+
+```powershell
+tesseract --version
+```
+
+If `tesseract --version` works in a terminal but Python still raises `TesseractNotFoundError`, set `pytesseract.pytesseract.tesseract_cmd` to the full executable path (for example, `r"C:\Program Files\Tesseract-OCR\tesseract.exe"` on Windows).
+
+### 9. Install with a Provided Database
 
 If you received a pre-made `notes.db` file, use it to start with its existing accounts, notes, diagrams, flashcards, and quizzes. Database files are intentionally excluded from Git, so obtain the file through the project owner or another approved private channel; it is not part of a normal clone.
 
@@ -332,7 +357,7 @@ Each user configures two independent AI roles (with **no cross-provider fallback
 Each role card has its own **Provider Dropdown** (**Google Gemini**, **Cloudflare Workers AI**, or **OpenAI-Compatible**), explicit **Model** selector (with **Fetch Models** and custom model ID input), masked credential inputs, **Test Connection**, and **Remove** actions.
 
 Under **Study & Metadata Preferences**, you can also configure:
-- **AI Response Timeout (seconds)**: `15–600s` (default `180s`). Applies to backend provider calls, `/ai-response`, and Draw.io/Mermaid conversions.
+- **AI Response Timeout (seconds)**: `15–600s` (default `180s`). Enforced per individual AI action on backend provider calls, `/ai-response`, `/upload_note_file`, and Draw.io/Mermaid conversions. With NDJSON streaming (`Accept: application/x-ndjson`), the client timer resets at each `action_start` (with a 5s grace buffer), cancels in-flight work via `POST /ai/cancel` on abort, and rolls back any timed-out action so partial or late `Note`, `Flashcard`, `Quiz`, or `Diagram` rows are never saved.
 - **Context Window (tokens)**: `2,048–131,072` tokens (default `6,000`, with quick-select chips for `4,096`, `8,192`, `16,384`, `32,768`, `65,536`).
 
 #### Connecting Google Gemini
@@ -466,7 +491,7 @@ Because `extraction_service.py` already places diagrams inline during extraction
    - Not introduce new placeholder IDs (invented ones are dropped on rehydration)
    - Keep word count within **5%** of the original (larger drift → discard AI output)
 4. **Rehydrates** — each `%%__DIAGRAM_N__%%` becomes `![Diagram](/diagram_image/N.png)` again, then `associate_diagrams_with_note` links the diagrams to the note.
-5. **Falls back safely** — any AI error, empty response, or failed validation causes the original extracted text to be used as-is. Uploads never fail because formatting failed.
+5. **Falls back safely (and rolls back on timeout)** — non-timeout AI errors, empty responses, or failed validations fall back to the original extracted text as-is. However, if an OCR batch (`detect_regions`) or `format_note_content` times out (`AITimeoutError`) or is cancelled, `/upload_note_file` aborts and rolls back without saving the `Note` or any staged `Diagram` rows (`504` / NDJSON `error`).
 
 ### When it runs
 
@@ -606,7 +631,8 @@ All routes and URL paths preserve backward compatibility across bookmarks and Ja
 | `/search/<query>` | JSON search endpoint |
 | `/search-results/<query>` | Search results page |
 | `/ai-chat` | AI assistant page |
-| `/ai-response` | AI assistant API endpoint |
+| `/ai-response` | AI assistant API endpoint (`POST` JSON or `Accept: application/x-ndjson` stream) |
+| `/ai/cancel` | Cancel an in-flight AI request owned by the current user (`POST` JSON) |
 | `/api/chat/sessions` | List saved chat sessions for the current user |
 | `/api/chat/sessions/<session_id>` | Load (`GET`) or delete (`DELETE`) a saved chat session |
 | `/api/chat/sessions/<session_id>/rename` | Rename a saved chat session (`POST`) |
@@ -615,9 +641,11 @@ All routes and URL paths preserve backward compatibility across bookmarks and Ja
 | `/get_pending_mermaid_notes` | Fetch notes needing Mermaid conversion |
 | `/flashcards/<flashcard_id>` | View generated flashcards |
 | `/save-flashcards/<flashcard_id>` | Save flashcard set |
+| `/rename-flashcards/<flashcard_id>` | Rename an owned flashcard set (`POST` JSON) |
 | `/delete-flashcards/<flashcard_id>` | Delete flashcard set |
 | `/quiz/<quiz_id>` | Take generated quiz |
 | `/save-quiz/<quiz_id>` | Save quiz score |
+| `/rename-quiz/<quiz_id>` | Rename an owned quiz (`POST` JSON) |
 | `/practice-hub` | Saved flashcards and quizzes |
 | `/quiz-attempts/<quiz_id>` | Quiz attempt history for a saved quiz |
 | `/about` | About page |
@@ -634,6 +662,37 @@ It has four interval jobs:
 - Every 30 minutes, restore diagram edits that have been pending for more than one hour.
 
 Generated flashcards are temporary until saved and may be removed by the next flashcard cleanup run. Generated quizzes are temporary until saved and are eligible for removal after five hours. Saved flashcards and quizzes are not removed by these cleanup jobs.
+
+## Rate Limiting
+
+NVLearn protects auth, OTP, SMTP, AI, upload, and settings-test endpoints with an in-memory **Sliding Window Counter** rate limiter (`app/core/rate_limit.py`).
+
+### How It Works
+
+- Each `(bucket, key)` tracks `(curr_window, prev_count, curr_count, window_seconds)` using `time.monotonic()` (immune to OS clock jumps) protected by a `threading.Lock()`.
+- Estimated usage blends the previous and current windows: `estimated = prev_count * ((window_seconds - elapsed) / window_seconds) + curr_count`.
+- Blocked (`429`) attempts do **not** increment `curr_count`, so retrying early never extends your lockout.
+- Periodic cleanup runs every 256 checks to evict keys idle for `>= 2` windows.
+- Counters live in memory per process, reset on app restart, and assume `--workers 1` (matching APScheduler). Rate limiting can be toggled via `Config.RATE_LIMIT_ENABLED` (`True` by default) in `app/config.py`.
+
+### Protected Routes
+
+| Route | Key | Limit | `429` Response |
+| :--- | :--- | :--- | :--- |
+| `POST /login` (credentials, multi-user) | `ip + email` and `ip` | `5 / 300s` per pair; `20 / 300s` per IP | `flash()` + rendered `login.html` (`429` + `Retry-After`) |
+| `POST /register` (new account, multi-user) | `ip` | `5 / 3600s` | `flash()` + rendered `register.html` (`429` + `Retry-After`) |
+| `POST /login` & `POST /register` (6-digit OTP step) | `ip + pending_email` | `5 / 600s` | `flash()` + rendered `login.html` / `register.html` (`429` + `Retry-After`) |
+| `POST /setup/test-smtp` | `ip` | `5 / 300s` | JSON `429` + `Retry-After` |
+| `POST /ai-response` | `user_id` | `15 / 60s` | JSON `429` + `Retry-After` (checked after non-empty prompt check, before `StreamingResponse`) |
+| `POST /upload_note_file` | `user_id` | `5 / 60s` | JSON `429` + `Retry-After` (checked before reading files or starting OCR/stream) |
+| `POST /settings/test-ai-role` | `user_id` | `10 / 60s` | JSON `429` + `Retry-After` |
+| `POST /settings/fetch-role-models` | `user_id` | `10 / 60s` | JSON `429` + `Retry-After` |
+
+### Extra Protections & UX
+
+- **OTP Hard Cap (`app/services/auth_service.py`)**: After `5` wrong 6-digit guesses on an active OTP, `_verification_is_valid()` clears the pending verification session (`_clear_pending_auth`) so rotating IPs cannot brute-force a code.
+- **AI Chat Cooldown & Single Failure Bubble (`static/js/script.js`)**: On `/ai-chat`, a `429` sets a client-side `rateLimitUntil` lock (preserved across chat switches), updates `#activeAiFailureBubble` (`Retry in Ns`) in place, keeps `#user-input` editable so drafts aren't lost, and blocks extra `/ai-response` calls until cooldown finishes. Auth forms (`/login`, `/register`) render the server `429` response directly without a client-side countdown.
+- **Separate from Provider Quotas**: NVLearn's per-route limits are independent of upstream BYOK provider quotas (such as Google Gemini RPM/RPD limits and `"auto"` model cooldowns in `ai_service.py`).
 
 ## Vector Search
 
@@ -721,7 +780,15 @@ For an important local SQLite database, first copy `instance/notes.db` (and any 
 
 ### OCR output is incomplete or inaccurate
 
-Tesseract OCR is used only for PDF pages without extractable text. Use a higher-quality, correctly oriented scan with clear contrast, then review the imported note. PDFs that already contain selectable text bypass the OCR fallback.
+Tesseract OCR (`pytesseract`) runs as a local fallback for scanned PDF pages without sufficient extractable text and for camera photos when Google Gemini vision OCR (`detect_regions`) is unavailable or errors. Use a higher-quality, correctly oriented scan with clear contrast, then review the imported note. Digital PDFs that already contain selectable text bypass the OCR fallback.
+
+- **`TesseractNotFoundError`**: Install the native Tesseract OCR engine (see **Installation Guide → Step 8**), confirm `tesseract --version` works in a new terminal window, or set `pytesseract.pytesseract.tesseract_cmd` to the full executable path.
+
+### Requests return `429 Too Many Requests`
+
+- **Wait for `Retry-After`**: Respect the seconds shown in the error message or `Retry-After` header — blocked attempts do not extend the window, and repeating requests early continues returning `429`.
+- **NVLearn vs. Upstream Provider `429`**: A `429` with a `Retry-After` header on `/login`, `/register`, `/setup/test-smtp`, `/ai-response`, `/upload_note_file`, or `/settings/*` comes from NVLearn's `SlidingWindowCounterLimiter`. Upstream provider quota limits (such as Gemini RPM/RPD limits) are handled separately in `ai_service.py`.
+- **Local Development**: Restarting Uvicorn clears all in-memory counters, and per-route limits can be adjusted directly in `app/auth/routes.py`, `app/ai/routes.py`, `app/uploads/routes.py`, and `app/settings/routes.py` (or disabled via `Config.RATE_LIMIT_ENABLED = False` in `app/config.py`).
 
 ### Vector search does not find expected notes
 
@@ -729,18 +796,18 @@ Check:
 
 - `chromadb` is installed from `requirements.txt`.
 - The app has write access to `instance/chroma_db/`.
-- Notes have been created, edited, restored, or synced on startup.
+- Notes have been created, edited, restored, or rebuilt with `python sync.py`.
 - The distance threshold in `vector_store.py` is not too strict for your note content.
 - The note is not in the bin, because binned notes are removed from vector search.
 
 ### Uploaded PDF or DOCX came back unformatted
 
-The AI formatting pass (`format_note_content`) is best-effort via the **Note & Study Engine**. If the configured provider errors, drops placeholders, invents placeholder IDs, or drifts word count by more than 5%, the original OCR text is used instead. Check the terminal for a log line beginning with `[format_note_content]`:
+The AI formatting pass (`format_note_content`) is best-effort via the **Note & Study Engine** for non-timeout errors: if the configured provider returns a non-timeout error, drops placeholders, invents placeholder IDs, or drifts word count by more than 5%, the original OCR text is used instead. (Timeouts and cancellations abort the upload and roll back without saving a note.) Check the terminal for a log line beginning with `[format_note_content]`:
 
 - `Skipping — no diagrams and note is short` — expected for small, diagram-free uploads.
 - `Skipping — note is N chars (max 40000)` — the note exceeds the formatting cap; chunked formatting is not yet implemented.
 - `Word drift X% (before → after); returning original` — **Note & Study Engine** paraphrased too much. Retry the upload or tighten the prompt in `prompts.py`.
-- `AI error type=...; returning original` — **Note & Study Engine** or network failure (increase **AI Response Timeout** in Settings if a local model timed out). Retry.
+- `AI error type=...; returning original` — **Note & Study Engine** or network failure on a non-timeout error. Retry.
 - `AI dropped placeholders [...]` — **Note & Study Engine** lost a diagram marker. The missing diagrams were re-appended at the end; the note is intact but layout may be imperfect.
 
 ### Uploads are slow
@@ -757,14 +824,7 @@ WAL mode with a 30-second `busy_timeout` is enabled by default. If you still see
 
 ### CSS or JavaScript changes do not appear
 
-The app sets:
-
-```python
-# app/config.py
-SEND_FILE_MAX_AGE_DEFAULT = 0
-```
-
-That helps reduce caching, but the browser may still cache files. Try a hard refresh.
+Static assets are served directly by Starlette's `StaticFiles` mounted at `/static` in `app/__init__.py` (no custom cache-control header middleware is applied). If a browser serves stale styles or scripts, perform a hard refresh (`Ctrl+Shift+R`) or enable **Disable cache** in browser DevTools while developing.
 
 ## Development Notes
 
@@ -773,7 +833,7 @@ That helps reduce caching, but the browser may still cache files. Try a hard ref
 - **`run.py`** — entrypoint launching `uvicorn.run("app:create_app", factory=True, ...)`
 - **`app/__init__.py`** — `create_app()` FastAPI factory, Starlette `SessionMiddleware`, `X-Flash-Messages` header middleware, `/setup` & single-user auth middleware, APScheduler `lifespan`, and HTTP error handlers
 - **`app/config.py`** — all constants and app config (`SECRET_KEY`, DB URI, verification TTL, cooldown, `MAX_CONTEXT_TOKENS`, `AI_REQUEST_TIMEOUT`, `DEFAULT_TAGS`)
-- **`app/core/`** — FastAPI infrastructure (`database.py`, `auth.py`, `flash.py`, `templates.py`, `csrf.py`, `security.py`, `context.py`)
+- **`app/core/`** — FastAPI infrastructure (`database.py`, `auth.py`, `flash.py`, `templates.py`, `csrf.py`, `rate_limit.py`, `ai_cancel.py`, `security.py`, `context.py`)
 - **`app/extensions.py`** — APScheduler instance and declarative `Base` re-export
 - **`app/models.py`** — every SQLAlchemy model (`Note`, `User`, `SystemConfig`, `Flashcard`, `Quiz`, `QuizAttempt`, `Diagram`, `ChatSession`, `ChatMessage`)
 - **`app/jobs.py`** — four APScheduler maintenance jobs plus `run_post_save_note_tasks` for FastAPI `BackgroundTasks`
@@ -893,17 +953,18 @@ pytest --cov=app --cov=utils --cov=ai_service --cov-report=term-missing
 
 #### What's covered
 
-GitHub Actions CI runs `pytest` on pushes and pull requests (156 tests across 9 test modules):
+GitHub Actions CI runs `pytest` on pushes and pull requests (175 tests across 10 test modules):
 
 - `test_utils.py` — pure functions (`md_to_html` with LaTeX preservation, `create_code`, `get_welcome_message`), offline template/Draw.io `ui=kennedy` & Eraser plugin checks
 - `test_ai_service.py` — AI validation helpers, BYOK role routing (Gemini, Cloudflare Workers AI, OpenAI-compatible endpoints), timeout clamping & `ReadTimeout` error handling, pinned vs `"auto"` Gemini discovery
 - `test_services.py` — chunking, `extract_topic_for_search`, `count_tokens`, `get_user_context_window`, `trim_messages_to_budget`
 - `test_notes.py` — notes CRUD, cross-user ownership enforcement, instant `BackgroundTasks` indexing, `X-Flash-Messages` header emission, and `xmlpng` diagram save/restore roundtrips
-- `test_practice.py` — flashcard/quiz ownership + happy paths
+- `test_practice.py` — flashcard/quiz ownership, flashcard inline renaming (`POST /rename-flashcards/{id}`), and happy paths
 - `test_auth.py` — register/login/logout with mocked email, first-run `/setup`, single-user auto-login, and CSRF enforcement
-- `test_ai.py` — AI orchestrator, Break Reminders persistence/validation, and Settings AI role endpoints covering Gemini, Cloudflare Workers AI, and OpenAI-compatible routing, model discovery, timeout/context preferences, and error masking
+- `test_ai.py` — AI orchestrator, per-action timeout / NDJSON streaming / `/ai/cancel` rollback, Break Reminders persistence/validation, and Settings AI role endpoints covering Gemini, Cloudflare Workers AI, and OpenAI-compatible routing, model discovery, timeout/context preferences, and error masking
 - `test_chats.py` — persistent chat session list/get/rename/delete, ownership checks, and `/ai-response` history loading & persistence
-- `test_extraction.py` — single-column, two-column, and spanning-figure digital PDF reading order, DOCX inline images/tables/`<mc:Fallback>` deduplication, byte-budget camera batching (>8 photos), diagram `Pillow` cropping, and Tesseract fallback
+- `test_extraction.py` — single-column, two-column, and spanning-figure digital PDF reading order, DOCX inline images/tables/`<mc:Fallback>` deduplication, byte-budget camera batching (>8 photos), diagram `Pillow` cropping, Tesseract fallback, and upload timeout rollback
+- `test_rate_limit.py` — `SlidingWindowCounterLimiter` weighted overlap math, boundary smoothing, window shifting, key eviction, login/OTP/AI/upload `429` route limits, OTP 5-guess invalidation, and non-persistence of error/rate-limit `ChatMessage` rows
 
 Pure functions are tested directly. Route ownership tests assert both the response and that the DB state is unchanged (to catch mutate-before-check bugs), and external AI/SMTP calls are always monkeypatched.
 
@@ -914,5 +975,6 @@ This project is structured around an ASGI application factory (`app:create_app`)
 - **ASGI server** — run Uvicorn against the factory: `uvicorn "app:create_app" --factory --host 0.0.0.0 --port 8000`. Do not use `reload=True` in production.
 - **Secret key** — `Config.SECRET_KEY` reads from `os.environ.get("SECRET_KEY")`; set a persistent value in your deploy environment so sessions and encrypted keys survive restarts.
 - **Database** — for multi-worker production deployments, replace SQLite (`instance/notes.db`) with PostgreSQL by setting `SQLALCHEMY_DATABASE_URI` and running background jobs in a single dedicated worker process.
+- **Rate Limiting & Reverse Proxies** — `get_client_ip()` reads `request.client.host` directly without trusting arbitrary `X-Forwarded-For` headers; configure trusted proxy middleware if deploying behind a reverse proxy, and use a shared store (e.g., Redis) instead of in-memory counters if scaling beyond `--workers 1`.
 - **HTTPS cookies** — enable `https_only=True` on Starlette `SessionMiddleware` when serving behind TLS.
 - **CSRF for JSON endpoints** — session-backed CSRF protects HTML forms (`csrf_token(request)`); JSON POST routes (`/ai-response`, `/save_diagram`, etc.) should enforce same-origin checks or a CSRF header token when exposed publicly.
